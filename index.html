@@ -97,6 +97,30 @@
             .concat(CABINETS.SUBS)
             .concat(CABINETS.POINT_SOURCE);
 
+        // Fanout color codes
+        const LK_COLORS = [
+            { num: 1, name: 'Brown', hex: '#92400e', text: '#ffffff' },
+            { num: 2, name: 'Red', hex: '#dc2626', text: '#ffffff' },
+            { num: 3, name: 'Orange', hex: '#ea580c', text: '#ffffff' },
+            { num: 4, name: 'Yellow', hex: '#facc15', text: '#111827' },
+            { num: 5, name: 'Green', hex: '#16a34a', text: '#ffffff' },
+            { num: 6, name: 'Blue', hex: '#2563eb', text: '#ffffff' }
+        ];
+
+        const BAC_COLORS = LK_COLORS.concat([
+            { num: 7, name: 'Magenta', hex: '#db2777', text: '#ffffff' },
+            { num: 8, name: 'Indigo', hex: '#4f46e5', text: '#ffffff' },
+            { num: 9, name: 'White', hex: '#f8fafc', text: '#111827' }
+        ]);
+
+        const CABLE_MODES = [
+            { id: 'none', label: 'None' },
+            { id: 'nl4', label: 'NL4' },
+            { id: 'nl8', label: 'NL8' },
+            { id: 'lk', label: 'LK (1–6 Fanout)' },
+            { id: 'bac', label: 'BAC (1–9 Fanout)' }
+        ];
+
         const INVENTORY = {
             d40_6: {
                 capacity: 6,
@@ -240,6 +264,104 @@
             return 'd20';
         }
 
+        function isActiveCabinet(cab) {
+            return CABINETS.SL_SERIES.includes(cab) || cab === 'SL-SUB';
+        }
+
+        // Compute cable assignments and cable totals for a single rack given a cable mode
+        function computeRackCabling(rack, mode) {
+            const map = {};
+            const summary = {
+                mode: mode || 'none',
+                nl4Count: 0,
+                nl8Count: 0,
+                lkCount: 0,
+                lkLegs: 0,
+                bacCount: 0,
+                bacLegs: 0,
+                hasActive: false,
+                hasPassive: false
+            };
+
+            if (!mode || mode === 'none' || !rack) {
+                return { map: map, summary: summary };
+            }
+
+            const fanoutPalette = mode === 'lk' ? LK_COLORS : (mode === 'bac' ? BAC_COLORS : null);
+            const fanoutSize = mode === 'lk' ? 6 : (mode === 'bac' ? 9 : 0);
+            let fanoutIdx = 0;
+            let nl4Idx = 0;
+            let nl8Idx = 0;
+
+            rack.amps.forEach(function(ampChannels, ampIdx) {
+                const blocks = buildAmpBlocks(ampChannels);
+                const ampHasAny = blocks.some(function(b) { return Boolean(b.data); });
+                if (!ampHasAny) return;
+
+                if (mode === 'nl8') {
+                    nl8Idx += 1;
+                    const tag = { type: 'nl8', text: 'NL8 #' + nl8Idx, shortText: 'NL8 #' + nl8Idx, color: null };
+                    summary.nl8Count = nl8Idx;
+                    blocks.forEach(function(blk) {
+                        if (blk.data) map[ampIdx + ':' + blk.startSlot] = tag;
+                    });
+                    return;
+                }
+
+                blocks.forEach(function(blk) {
+                    if (!blk.data) return;
+                    const isActivePair = blk.isPair && isActiveCabinet(blk.data.cabinet);
+                    if (isActivePair) summary.hasActive = true;
+                    else summary.hasPassive = true;
+
+                    if ((mode === 'lk' || mode === 'bac') && isActivePair && fanoutPalette) {
+                        const cableNum = Math.floor(fanoutIdx / fanoutSize) + 1;
+                        const legPos = fanoutIdx % fanoutSize;
+                        const color = fanoutPalette[legPos];
+                        const prefix = mode.toUpperCase() + (fanoutIdx >= fanoutSize ? cableNum : '');
+                        map[ampIdx + ':' + blk.startSlot] = {
+                            type: mode,
+                            cableNum: cableNum,
+                            leg: color.num,
+                            text: prefix + '-' + color.num + ' · ' + color.name,
+                            shortText: prefix + '-' + color.num + ' (' + color.name + ')',
+                            color: color
+                        };
+                        fanoutIdx += 1;
+                    } else {
+                        nl4Idx += 1;
+                        map[ampIdx + ':' + blk.startSlot] = {
+                            type: 'nl4',
+                            text: 'NL4 #' + nl4Idx,
+                            shortText: 'NL4 #' + nl4Idx,
+                            color: null
+                        };
+                    }
+                });
+            });
+
+            if (mode === 'lk') {
+                summary.lkLegs = fanoutIdx;
+                summary.lkCount = Math.ceil(fanoutIdx / 6);
+            } else if (mode === 'bac') {
+                summary.bacLegs = fanoutIdx;
+                summary.bacCount = Math.ceil(fanoutIdx / 9);
+            }
+            summary.nl4Count = nl4Idx;
+
+            return { map: map, summary: summary };
+        }
+
+        function formatCableSummaryText(summary) {
+            if (!summary || summary.mode === 'none') return '';
+            const parts = [];
+            if (summary.lkCount > 0) parts.push(summary.lkCount + '× LK (' + summary.lkLegs + ' legs)');
+            if (summary.bacCount > 0) parts.push(summary.bacCount + '× BAC (' + summary.bacLegs + ' legs)');
+            if (summary.nl8Count > 0) parts.push(summary.nl8Count + '× NL8');
+            if (summary.nl4Count > 0) parts.push(summary.nl4Count + '× NL4');
+            return parts.join(' · ');
+        }
+
         // Parse native ArrayCalc .dbpr (SQLite 3) file, grouping strictly by physical INVENTORY Amp IDs
         async function parseArrayCalcDBPR(arrayBuffer) {
             const SQL = await getSqlInstance();
@@ -309,7 +431,6 @@
                         }
                     }
 
-                    // Skip unused placeholder cabinets when mapping amp channels
                     if (!isUnusedGroup && !isLinearPlaceholder && cab.DeviceId !== null && cab.DeviceId !== undefined && cab.AmplifierChannel !== null && cab.AmplifierChannel !== undefined) {
                         const key = cab.DeviceId + ':' + cab.AmplifierChannel;
                         if (!cabsByAmpCh[key]) cabsByAmpCh[key] = [];
@@ -326,7 +447,6 @@
                     }
                 });
 
-                // Merge symmetric L/R pairs (ArrayCalc stores two SourceGroups with identical Name)
                 const mergedByName = {};
                 const mergedOrder = [];
                 sgRows.slice().sort(function(a, b) {
@@ -397,15 +517,12 @@
                     };
                 });
 
-                // Strictly 1-based AmplifierChannel (1=Ch A, 2=Ch B, 3=Ch C, 4=Ch D)
                 function buildDeviceChannels(dev) {
                     const slots = [null, null, null, null];
                     for (let chIdx = 0; chIdx < 4; chIdx++) {
                         const acCh = chIdx + 1;
                         const chName = ampChNameMap[dev.deviceId + ':' + acCh] || '';
                         const linkedCabs = cabsByAmpCh[dev.deviceId + ':' + acCh] || [];
-
-                        // Only treat a channel as active if it has a real linked cabinet (not Unused/Linear)
                         if (linkedCabs.length === 0) continue;
 
                         const firstCab = linkedCabs[0];
@@ -452,8 +569,6 @@
                     return slots;
                 }
 
-                // Map every Remote ID (e.g. "40.01" -> d40_6 #1 slot 0, "40.19" -> d40_6 #4 slot 0)
-                // using INVENTORY so physical racks are ALWAYS respected regardless of ArrayCalc racking
                 const idToRackSlot = {};
                 const physicalRacks = [];
                 const physicalRackMap = {};
@@ -744,11 +859,16 @@
             return ch.sourceName + ' ' + ch.cabinet + sidePart + ' - ' + ch.label + pairPart;
         }
 
-        function generatePatchSheetHTML(allocatedRacks, sources, totalAmps, isCustom, autoPrint) {
+        function generatePatchSheetHTML(allocatedRacks, sources, totalAmps, isCustom, rackCabling, autoPrint) {
             const timestamp = new Date().toLocaleString();
+            const cablingMap = rackCabling || {};
+
             const rackSummaryBadges = allocatedRacks.map(function(r) {
                 const used = r.amps.filter(function(a) { return a.some(Boolean); }).length;
-                return '<span class="badge">' + escapeHtml(r.shortName) + ' (' + escapeHtml(r.idRange) + ') &middot; ' + used + '/' + r.capacity + ' amps</span>';
+                const cMode = cablingMap[r.id] || 'none';
+                const cInfo = computeRackCabling(r, cMode);
+                const cText = formatCableSummaryText(cInfo.summary);
+                return '<span class="badge">' + escapeHtml(r.shortName) + ' (' + escapeHtml(r.idRange) + ') &middot; ' + used + '/' + r.capacity + ' amps' + (cText ? (' &middot; ' + escapeHtml(cText)) : '') + '</span>';
             }).join('');
 
             const sourceSummaryRows = sources.filter(function(s) {
@@ -777,6 +897,10 @@
 
             const rackSections = allocatedRacks.map(function(rack) {
                 const used = rack.amps.filter(function(a) { return a.some(Boolean); }).length;
+                const cMode = cablingMap[rack.id] || 'none';
+                const cInfo = computeRackCabling(rack, cMode);
+                const cSummaryText = formatCableSummaryText(cInfo.summary);
+
                 const ampCards = rack.amps.map(function(ampChannels, idx) {
                     const ampId = rack.ampIds[idx] || '';
                     const summary = getAmpSummary(ampChannels);
@@ -796,7 +920,11 @@
                             return '<div class="ch-card' + spanClass + colorClass + '"><div class="ch-hdr">' + escapeHtml(blk.header) + '</div><div class="ch-unused-txt">Unused</div></div>';
                         }
                         const pairTag = blk.isPair ? ' <span class="pair-badge">2-ch</span>' : '';
-                        return '<div class="ch-card' + spanClass + colorClass + '"><div class="ch-hdr"><span class="ch-dot"></span>' + escapeHtml(blk.header) + pairTag + '</div><div class="ch-src">' + escapeHtml(blk.data.sourceName) + ' &middot; ' + escapeHtml(blk.data.cabinet) + '</div><div class="ch-box">' + escapeHtml(blk.data.label) + '</div></div>';
+                        const cable = cInfo.map[idx + ':' + blk.startSlot];
+                        const cableTag = cable
+                            ? ('<div class="cable-pill" style="' + (cable.color ? ('background:' + cable.color.hex + ';color:' + cable.color.text + ';border-color:rgba(0,0,0,0.2)') : '') + '">' + escapeHtml(cable.text) + '</div>')
+                            : '';
+                        return '<div class="ch-card' + spanClass + colorClass + '"><div class="ch-hdr"><span class="ch-dot"></span>' + escapeHtml(blk.header) + pairTag + '</div><div class="ch-src">' + escapeHtml(blk.data.sourceName) + ' &middot; ' + escapeHtml(blk.data.cabinet) + '</div><div class="ch-box">' + escapeHtml(blk.data.label) + '</div>' + cableTag + '</div>';
                     }).join('');
 
                     return '<div class="amp-card' + (summary.usedCount === 0 ? ' amp-spare' : '') + '">' +
@@ -807,7 +935,11 @@
                         '<div class="ch-grid">' + chGrid + '</div></div>';
                 }).join('');
 
-                return '<section class="rack-section"><div class="rack-header"><h2>' + escapeHtml(rack.name) + ' <span class="rack-range">' + escapeHtml(rack.idRange) + '</span></h2><span class="rack-load">' + used + ' / ' + rack.capacity + ' amps used</span></div><div class="amp-list">' + ampCards + '</div></section>';
+                const cableBanner = cSummaryText
+                    ? '<div class="cable-banner"><strong>Cabling:</strong> ' + escapeHtml(cSummaryText) + '</div>'
+                    : '';
+
+                return '<section class="rack-section"><div class="rack-header"><h2>' + escapeHtml(rack.name) + ' <span class="rack-range">' + escapeHtml(rack.idRange) + '</span></h2><span class="rack-load">' + used + ' / ' + rack.capacity + ' amps used</span></div>' + cableBanner + '<div class="amp-list">' + ampCards + '</div></section>';
             }).join('');
 
             const sourcesBlock = sourceSummaryRows
@@ -832,6 +964,7 @@
                 '.rack-header{background:#111827;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}',
                 '.rack-header h2{margin:0;font-size:15px}.rack-range{font-size:12px;font-weight:600;color:#7dd3fc;margin-left:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}',
                 '.rack-load{font-size:12px;background:rgba(56,189,248,.2);color:#7dd3fc;border:1px solid rgba(56,189,248,.35);padding:2px 8px;border-radius:4px;font-weight:600}',
+                '.cable-banner{background:#f1f5f9;border-bottom:1px solid #e2e8f0;padding:6px 14px;font-size:12px;color:#334155}',
                 '.amp-list{padding:12px;display:flex;flex-direction:column;gap:10px;background:#f8fafc}',
                 '.amp-card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;page-break-inside:avoid;break-inside:avoid}',
                 '.amp-spare{background:#f9fafb;border-style:dashed;border-color:#cbd5e1;opacity:0.6}',
@@ -851,6 +984,7 @@
                 '.pair-badge{font-size:9px;background:rgba(0,0,0,.08);padding:1px 4px;border-radius:3px;font-weight:700}',
                 '.ch-src{font-size:10.5px;font-weight:700;margin-bottom:1px}',
                 '.ch-box{font-size:13px;font-weight:700;color:#0f172a}',
+                '.cable-pill{display:inline-block;margin-top:6px;padding:2px 7px;border-radius:4px;font-size:10.5px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#e2e8f0;color:#0f172a;border:1px solid #cbd5e1}',
                 '.ch-unused{background:#f1f5f9;border-color:#cbd5e1;border-style:dashed;opacity:0.5}.ch-unused .ch-hdr{color:#64748b}.ch-unused-txt{font-size:12px;font-style:italic;color:#64748b}',
                 '.ch-A{background:#f0f9ff;border-color:#38bdf8}.ch-A .ch-hdr,.ch-A .ch-src{color:#0369a1}.ch-A .ch-dot{background:#0284c7}',
                 '.ch-B{background:#ecfdf5;border-color:#34d399}.ch-B .ch-hdr,.ch-B .ch-src{color:#047857}.ch-B .ch-dot{background:#059669}',
@@ -871,22 +1005,34 @@
             ].join('\n');
         }
 
-        function generatePatchCSV(allocatedRacks) {
-            const headers = ['Rack', 'Amp ID', 'Amp', 'Amp Model', 'Source(s)', 'Ch A', 'Ch B', 'Ch C', 'Ch D'];
+        function generatePatchCSV(allocatedRacks, rackCabling) {
+            const cablingMap = rackCabling || {};
+            const headers = ['Rack', 'Amp ID', 'Amp', 'Amp Model', 'Source(s)', 'Ch A', 'Ch B', 'Ch C', 'Ch D', 'Cable A', 'Cable B', 'Cable C', 'Cable D'];
             const lines = [headers.map(csvCell).join(',')];
             allocatedRacks.forEach(function(rack) {
+                const cMode = cablingMap[rack.id] || 'none';
+                const cInfo = computeRackCabling(rack, cMode);
                 rack.amps.forEach(function(ampChannels, idx) {
                     const summary = getAmpSummary(ampChannels);
                     const sourcesText = summary.usedCount === 0
                         ? 'Spare / Unassigned'
                         : summary.sources.map(function(s) { return s.sourceName + ' (' + s.cabinet + ')'; }).join(' + ');
+
+                    const cableCols = ['', '', '', ''];
+                    buildAmpBlocks(ampChannels).forEach(function(blk) {
+                        const c = cInfo.map[idx + ':' + blk.startSlot];
+                        if (!c) return;
+                        cableCols[blk.startSlot] = c.text;
+                        if (blk.span === 2) cableCols[blk.startSlot + 1] = c.text;
+                    });
+
                     const row = [
                         rack.name,
                         rack.ampIds[idx] || '',
                         'Amp ' + (idx + 1),
                         rack.ampModel,
                         sourcesText
-                    ].concat(ampChannels.map(formatChannelCSV));
+                    ].concat(ampChannels.map(formatChannelCSV)).concat(cableCols);
                     lines.push(row.map(csvCell).join(','));
                 });
             });
@@ -1014,6 +1160,7 @@
             ]);
             const [selectedRackId, setSelectedRackId] = useState(null);
             const [customRacks, setCustomRacks] = useState(null);
+            const [rackCabling, setRackCabling] = useState({});
             const [selectedBlock, setSelectedBlock] = useState(null);
             const [importNotice, setImportNotice] = useState(null);
             const fileInputRef = useRef(null);
@@ -1049,6 +1196,14 @@
             const saveGeminiModel = (val) => {
                 setGeminiModel(val);
                 try { localStorage.setItem('db_amp_calc_gemini_model', val); } catch (e) {}
+            };
+
+            const setRackCableMode = (rackId, mode) => {
+                setRackCabling(function(prev) {
+                    const next = Object.assign({}, prev);
+                    next[rackId] = mode;
+                    return next;
+                });
             };
 
             const clearCustom = () => {
@@ -1568,22 +1723,25 @@
             };
 
             const handlePrintPatch = () => {
-                const html = generatePatchSheetHTML(allocatedRacks, sources, displayedTotalAmps, isCustomPatch, true);
+                const html = generatePatchSheetHTML(allocatedRacks, sources, displayedTotalAmps, isCustomPatch, rackCabling, true);
                 const win = window.open('', '_blank');
                 if (win) { win.document.open(); win.document.write(html); win.document.close(); }
                 else downloadFile(html, 'db-amp-inspector-patch.html', 'text/html;charset=utf-8');
             };
 
             const handleDownloadHTML = () => {
-                downloadFile(generatePatchSheetHTML(allocatedRacks, sources, displayedTotalAmps, isCustomPatch, false), 'db-amp-inspector-patch-' + new Date().toISOString().slice(0, 10) + '.html', 'text/html;charset=utf-8');
+                downloadFile(generatePatchSheetHTML(allocatedRacks, sources, displayedTotalAmps, isCustomPatch, rackCabling, false), 'db-amp-inspector-patch-' + new Date().toISOString().slice(0, 10) + '.html', 'text/html;charset=utf-8');
             };
 
             const handleDownloadCSV = () => {
-                downloadFile(generatePatchCSV(allocatedRacks), 'db-amp-inspector-patch-' + new Date().toISOString().slice(0, 10) + '.csv', 'text/csv;charset=utf-8');
+                downloadFile(generatePatchCSV(allocatedRacks, rackCabling), 'db-amp-inspector-patch-' + new Date().toISOString().slice(0, 10) + '.csv', 'text/csv;charset=utf-8');
             };
 
             const selectedRack = allocatedRacks.find(r => r.id === selectedRackId) || null;
             const canExport = allocatedRacks.length > 0 && (isCustomPatch || !impossible);
+            const selectedCableMode = selectedRack ? (rackCabling[selectedRack.id] || 'none') : 'none';
+            const selectedCablingInfo = selectedRack ? computeRackCabling(selectedRack, selectedCableMode) : { map: {}, summary: { mode: 'none' } };
+            const selectedCableSummaryText = formatCableSummaryText(selectedCablingInfo.summary);
 
             return (
                 <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
@@ -1625,7 +1783,7 @@
                                             <strong>Imported ArrayCalc Project ({importNotice.filename}):</strong> {importNotice.sourceCount} source(s) merged, mapped into <strong>{importNotice.rackCount} physical rack(s)</strong> ({importNotice.ampCount} total amps) using your 4-digit Amp IDs.
                                         </div>
                                         <div className="text-xs text-sky-200/80">
-                                            Click any rack in the bottom bar to inspect or edit the imported patch, or export straight to PDF/HTML/CSV.
+                                            Click any rack in the bottom bar to inspect, assign cabling (NL4 / NL8 / LK / BAC), edit the patch, or export to PDF/HTML/CSV.
                                         </div>
                                     </div>
                                 ) : (
@@ -1810,7 +1968,7 @@
                                                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 normal-case">Custom</span>
                                             )}
                                         </span>
-                                        {canExport && <span className="text-brand-400 normal-case font-medium">Click a rack to inspect / edit patch</span>}
+                                        {canExport && <span className="text-brand-400 normal-case font-medium">Click a rack to inspect / cable / edit patch</span>}
                                     </div>
                                     {!isCustomPatch && impossible ? (
                                         <div className="text-red-400 text-sm font-medium">Error: Required amps ({totalAmps}) exceeds complete inventory capacity!</div>
@@ -1820,10 +1978,14 @@
                                         <div className="flex flex-wrap gap-2">
                                             {allocatedRacks.map((rack) => {
                                                 const usedCount = rack.amps.filter(a => a.some(Boolean)).length;
+                                                const cMode = rackCabling[rack.id] || 'none';
                                                 return (
                                                     <button key={rack.id} type="button" onClick={() => setSelectedRackId(rack.id)} className="bg-gray-800 hover:bg-gray-700 border border-gray-600 hover:border-brand-500 px-3 py-1.5 rounded-md flex items-center gap-2 transition-all cursor-pointer group">
                                                         <span className="text-sm text-gray-200 group-hover:text-white font-medium">{rack.shortName}</span>
                                                         <span className="text-[11px] font-mono text-gray-400">{rack.idRange}</span>
+                                                        {cMode !== 'none' && (
+                                                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">{cMode}</span>
+                                                        )}
                                                         <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-gray-900 text-brand-400 border border-gray-700">{usedCount}/{rack.capacity}</span>
                                                     </button>
                                                 );
@@ -1870,7 +2032,7 @@
                                                 </span>
                                             )}
                                         </div>
-                                        <p className="text-xs text-gray-400 mt-1">Click any channel to move or swap it, or use the Gemini Helper to re-patch automatically.</p>
+                                        <p className="text-xs text-gray-400 mt-1">Click any channel to move or swap it, choose a rack cabling option below, or use the Gemini Helper.</p>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2">
                                         <button type="button" onClick={() => setShowGeminiPanel(!showGeminiPanel)} className={'text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 transition-colors border ' + (showGeminiPanel ? 'bg-indigo-600 text-white border-indigo-500' : 'bg-gray-800 hover:bg-gray-700 text-indigo-300 border-indigo-500/40')}>
@@ -1953,6 +2115,47 @@
                                     </div>
                                 )}
 
+                                {/* Cabling Toolbar & Color Legend */}
+                                <div className="px-6 py-3 bg-gray-900/80 border-b border-gray-700 space-y-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-3">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">Cabling:</span>
+                                            {CABLE_MODES.map(mode => (
+                                                <button
+                                                    key={mode.id}
+                                                    type="button"
+                                                    onClick={() => setRackCableMode(selectedRack.id, mode.id)}
+                                                    className={'px-2.5 py-1 rounded text-xs font-semibold border transition-colors ' + (selectedCableMode === mode.id ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-gray-800 text-gray-300 border-gray-600 hover:border-gray-400')}
+                                                >
+                                                    {mode.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        {selectedCableSummaryText && (
+                                            <span className="text-xs font-mono font-semibold text-emerald-300 bg-emerald-950/60 border border-emerald-500/30 px-2.5 py-1 rounded">
+                                                {selectedCableSummaryText}
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    {(selectedCableMode === 'lk' || selectedCableMode === 'bac') && (
+                                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                            {(selectedCableMode === 'lk' ? LK_COLORS : BAC_COLORS).map(c => (
+                                                <span
+                                                    key={c.num}
+                                                    className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border border-black/30"
+                                                    style={{ backgroundColor: c.hex, color: c.text }}
+                                                >
+                                                    {c.num} · {c.name}
+                                                </span>
+                                            ))}
+                                            <span className="text-[11px] text-gray-400 ml-1">
+                                                (Active 2-ch pairs only; single-ch outputs stay NL4)
+                                            </span>
+                                        </div>
+                                    )}
+                                </div>
+
                                 <div className="p-6 overflow-y-auto visualizer-scroll space-y-4">
                                     {selectedRack.amps.map((ampChannels, ampIdx) => {
                                         const ampId = selectedRack.ampIds[ampIdx] || '';
@@ -1997,6 +2200,7 @@
                                                         const isDropTarget = selectedBlock && !isSelected && (!blk.data || blk.span === selectedBlock.span);
                                                         const interactiveClass = blk.data || isDropTarget ? 'cursor-pointer transition-all hover:brightness-110' : '';
                                                         const ringClass = isSelected ? 'ring-2 ring-white ring-offset-2 ring-offset-gray-900' : (isDropTarget ? 'ring-1 ring-dashed ring-sky-400/70' : '');
+                                                        const cable = blk.data ? selectedCablingInfo.map[ampIdx + ':' + blk.startSlot] : null;
 
                                                         return (
                                                             <button
@@ -2018,6 +2222,14 @@
                                                                             {blk.data.sourceName} · {blk.data.cabinet}
                                                                         </div>
                                                                         <div className="text-sm font-semibold text-white mt-0.5">{blk.data.label}</div>
+                                                                        {cable && (
+                                                                            <div
+                                                                                className={'inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded text-[10.5px] font-mono font-bold border ' + (cable.color ? 'border-black/30 shadow-sm' : 'bg-gray-900/80 text-gray-200 border-gray-600')}
+                                                                                style={cable.color ? { backgroundColor: cable.color.hex, color: cable.color.text } : undefined}
+                                                                            >
+                                                                                {cable.text}
+                                                                            </div>
+                                                                        )}
                                                                     </>
                                                                 ) : (
                                                                     <div className="text-sm font-medium text-gray-500 italic">
