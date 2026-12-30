@@ -230,7 +230,7 @@
             if (/\bGSL\b/.test(s)) return 'GSL8';
             if (/\bV-SERIES\b/.test(s)) return 'V8';
             if (/\bY-SERIES\b/.test(s)) return 'Y8';
-            return 'V8';
+            return null;
         }
 
         function tierFromModel(model) {
@@ -255,7 +255,7 @@
                 const ampChRows = queryRows(db, 'SELECT DeviceId, AmplifierChannel, Name FROM AmplifierChannels');
                 const sgRows = queryRows(db, 'SELECT SourceGroupId, Name, ArrayProcessingEnable, LinkMode, Symmetric, Mounting FROM SourceGroups');
                 const sgAddRows = queryRows(db, 'SELECT SourceGroupId, System, BoxType FROM SourceGroupsAdditionalData');
-                const cabRows = queryRows(db, 'SELECT CabinetId, DeviceId, AmplifierChannel, SourceGroupId, PositionIndex, OrderIndex FROM Cabinets');
+                const cabRows = queryRows(db, 'SELECT CabinetId, DeviceId, AmplifierChannel, SourceGroupId, PositionIndex, OrderIndex FROM Cabinets ORDER BY PositionIndex ASC, OrderIndex ASC, CabinetId ASC');
                 const cabAddRows = queryRows(db, 'SELECT CabinetId, Name, CabinetsPerPosition FROM CabinetsAdditionalData');
 
                 const sgMap = {};
@@ -294,16 +294,23 @@
                 cabRows.forEach(function(cab) {
                     const sg = sgMap[cab.SourceGroupId];
                     const ca = cabAddMap[cab.CabinetId] || {};
-                    if (sg) {
+                    const isUnusedGroup = sg && sg.name.toLowerCase().indexOf('unused') !== -1;
+                    const isLinearPlaceholder = ca.Name && ca.Name.toLowerCase() === 'linear';
+
+                    if (sg && !isUnusedGroup && !isLinearPlaceholder) {
                         const rawCabName = ca.Name || sg.boxType || sg.system || sg.name;
                         const normCab = normalizeCabinetFromText(rawCabName);
-                        if (!sg.cabCounts[normCab]) {
-                            sg.cabCounts[normCab] = 0;
-                            sg.cabOrder.push(normCab);
+                        if (normCab) {
+                            if (!sg.cabCounts[normCab]) {
+                                sg.cabCounts[normCab] = 0;
+                                sg.cabOrder.push(normCab);
+                            }
+                            sg.cabCounts[normCab] += 1;
                         }
-                        sg.cabCounts[normCab] += 1;
                     }
-                    if (cab.DeviceId !== null && cab.DeviceId !== undefined && cab.AmplifierChannel !== null && cab.AmplifierChannel !== undefined) {
+
+                    // Skip unused placeholder cabinets when mapping amp channels
+                    if (!isUnusedGroup && !isLinearPlaceholder && cab.DeviceId !== null && cab.DeviceId !== undefined && cab.AmplifierChannel !== null && cab.AmplifierChannel !== undefined) {
                         const key = cab.DeviceId + ':' + cab.AmplifierChannel;
                         if (!cabsByAmpCh[key]) cabsByAmpCh[key] = [];
                         cabsByAmpCh[key].push({
@@ -377,7 +384,6 @@
                     });
                 });
 
-                // Build device lookup with exact RemoteIdSubnet.RemoteIdDevice IDs
                 const devList = ampDevices.map(function(d) {
                     const sub = (d.RemoteIdSubnet === null || d.RemoteIdSubnet === undefined) ? 0 : d.RemoteIdSubnet;
                     const rem = (d.RemoteIdDevice === null || d.RemoteIdDevice === undefined) ? 0 : d.RemoteIdDevice;
@@ -398,22 +404,26 @@
                         const acCh = chIdx + 1;
                         const chName = ampChNameMap[dev.deviceId + ':' + acCh] || '';
                         const linkedCabs = cabsByAmpCh[dev.deviceId + ':' + acCh] || [];
-                        if (!chName && linkedCabs.length === 0) continue;
 
-                        const firstCab = linkedCabs[0] || null;
-                        const sourceName = firstCab && firstCab.sgName ? firstCab.sgName : (chName || dev.name);
-                        const cabHint = (firstCab ? (firstCab.cabName + ' ' + firstCab.boxType + ' ' + firstCab.system) : '') + ' ' + chName + ' ' + sourceName;
+                        // Only treat a channel as active if it has a real linked cabinet (not Unused/Linear)
+                        if (linkedCabs.length === 0) continue;
+
+                        const firstCab = linkedCabs[0];
+                        const sourceName = firstCab.sgName || chName || dev.name;
+                        const cabHint = (firstCab.cabName + ' ' + firstCab.boxType + ' ' + firstCab.system) + ' ' + chName + ' ' + sourceName;
                         const cabinet = normalizeCabinetFromText(cabHint);
-                        const label = chName || (firstCab && firstCab.cabName) || ('Ch ' + CHANNEL_LABELS[chIdx]);
+                        if (!cabinet) continue;
+
+                        const label = chName || firstCab.cabName || ('Ch ' + CHANNEL_LABELS[chIdx]);
                         const isPairedBox = CABINETS.SL_SERIES.includes(cabinet) || cabinet === 'SL-SUB';
 
                         slots[chIdx] = {
-                            sourceId: firstCab ? firstCab.sgId : ('dev-' + dev.deviceId),
+                            sourceId: firstCab.sgId,
                             sourceName: sourceName,
                             cabinet: cabinet,
                             side: /\bR\b|right|\d+R/i.test(label) ? 'Right' : (/\bL\b|left|\d+L/i.test(label) ? 'Left' : null),
                             tier: tierFromModel(dev.model),
-                            modeLabel: firstCab && firstCab.isAP ? 'AP' : 'ArrayCalc',
+                            modeLabel: firstCab.isAP ? 'AP' : 'ArrayCalc',
                             label: label,
                             size: isPairedBox ? 2 : 1,
                             pairKey: null
@@ -507,7 +517,6 @@
                         };
                     });
 
-                // Any extra amps not defined in INVENTORY (e.g. D80s) stay visible in their own group
                 Object.keys(unlistedByModel).sort().forEach(function(model) {
                     const devs = unlistedByModel[model].sort(function(a, b) { return a.sortNum - b.sortNum; });
                     const ids = devs.map(function(d) { return d.ampId; });
@@ -825,7 +834,7 @@
                 '.rack-load{font-size:12px;background:rgba(56,189,248,.2);color:#7dd3fc;border:1px solid rgba(56,189,248,.35);padding:2px 8px;border-radius:4px;font-weight:600}',
                 '.amp-list{padding:12px;display:flex;flex-direction:column;gap:10px;background:#f8fafc}',
                 '.amp-card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;page-break-inside:avoid;break-inside:avoid}',
-                '.amp-spare{background:#f9fafb;border-style:dashed;border-color:#cbd5e1}',
+                '.amp-spare{background:#f9fafb;border-style:dashed;border-color:#cbd5e1;opacity:0.6}',
                 '.amp-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}',
                 '.amp-top-left{display:flex;align-items:center;flex-wrap:wrap;gap:6px}',
                 '.amp-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:800;background:#0284c7;color:#fff;padding:3px 8px;border-radius:4px}',
@@ -842,7 +851,7 @@
                 '.pair-badge{font-size:9px;background:rgba(0,0,0,.08);padding:1px 4px;border-radius:3px;font-weight:700}',
                 '.ch-src{font-size:10.5px;font-weight:700;margin-bottom:1px}',
                 '.ch-box{font-size:13px;font-weight:700;color:#0f172a}',
-                '.ch-unused{background:#f8fafc;border-color:#e2e8f0}.ch-unused .ch-hdr{color:#94a3b8}.ch-unused-txt{font-size:12px;font-style:italic;color:#94a3b8}',
+                '.ch-unused{background:#f1f5f9;border-color:#cbd5e1;border-style:dashed;opacity:0.5}.ch-unused .ch-hdr{color:#64748b}.ch-unused-txt{font-size:12px;font-style:italic;color:#64748b}',
                 '.ch-A{background:#f0f9ff;border-color:#38bdf8}.ch-A .ch-hdr,.ch-A .ch-src{color:#0369a1}.ch-A .ch-dot{background:#0284c7}',
                 '.ch-B{background:#ecfdf5;border-color:#34d399}.ch-B .ch-hdr,.ch-B .ch-src{color:#047857}.ch-B .ch-dot{background:#059669}',
                 '.ch-C{background:#fffbeb;border-color:#fbbf24}.ch-C .ch-hdr,.ch-C .ch-src{color:#b45309}.ch-C .ch-dot{background:#d97706}',
@@ -1950,7 +1959,7 @@
                                         const summary = getAmpSummary(ampChannels);
                                         const blocks = buildAmpBlocks(ampChannels);
                                         return (
-                                            <div key={ampIdx} className={'rounded-lg border p-4 ' + (summary.usedCount > 0 ? 'bg-gray-900 border-gray-600' : 'bg-gray-900/40 border-dashed border-gray-700')}>
+                                            <div key={ampIdx} className={'rounded-lg border p-4 ' + (summary.usedCount > 0 ? 'bg-gray-900 border-gray-600' : 'bg-gray-900/40 border-dashed border-gray-700 opacity-60')}>
                                                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                                                     <div className="flex flex-wrap items-center gap-2">
                                                         <span className="font-mono text-xs font-bold px-2 py-1 rounded bg-brand-600 text-white">
@@ -1994,7 +2003,7 @@
                                                                 type="button"
                                                                 key={blk.key}
                                                                 onClick={() => handleBlockClick(selectedRack.id, ampIdx, blk)}
-                                                                className={'text-left rounded-md p-2.5 border ' + spanClass + ' ' + interactiveClass + ' ' + ringClass + ' ' + (blk.data ? style.card : 'bg-gray-900/50 border-gray-800')}
+                                                                className={'text-left rounded-md p-2.5 border ' + spanClass + ' ' + interactiveClass + ' ' + ringClass + ' ' + (blk.data ? style.card : 'bg-gray-900/30 border-dashed border-gray-800/80 opacity-45')}
                                                             >
                                                                 <div className={'text-[11px] font-bold uppercase tracking-wider mb-1 flex items-center gap-1.5 ' + (blk.data ? style.header : 'text-gray-500')}>
                                                                     {blk.data && <span className={'inline-block w-2 h-2 rounded-full ' + style.dot}></span>}
@@ -2011,7 +2020,7 @@
                                                                         <div className="text-sm font-semibold text-white mt-0.5">{blk.data.label}</div>
                                                                     </>
                                                                 ) : (
-                                                                    <div className="text-sm font-medium text-gray-600 italic">
+                                                                    <div className="text-sm font-medium text-gray-500 italic">
                                                                         {isDropTarget ? 'Click to place here' : 'Unused'}
                                                                     </div>
                                                                 )}
