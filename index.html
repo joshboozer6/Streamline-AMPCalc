@@ -73,6 +73,8 @@
         }
         .cabinet.line-array { width: 70px; height: 18px; clip-path: polygon(2% 0, 98% 0, 100% 100%, 0 100%); }
         .cabinet.sl-series { width: 78px; height: 20px; clip-path: polygon(2% 0, 98% 0, 100% 100%, 0 100%); }
+        .cabinet.sl-series-2 { width: 78px; height: 20px; clip-path: polygon(2% 0, 98% 0, 100% 100%, 0 100%); border-color: #0ea5e9; }
+        .cabinet.line-array-2 { width: 70px; height: 18px; clip-path: polygon(2% 0, 98% 0, 100% 100%, 0 100%); border-color: #0ea5e9; }
         .cabinet.sub { width: 86px; height: 42px; margin-bottom: 4px; border-radius: 2px; }
         .cabinet.point-source { width: 40px; height: 46px; margin-bottom: 6px; border-radius: 2px; }
     </style>
@@ -90,8 +92,8 @@
             POINT_SOURCE: ['T10', 'V10P', 'Y10P', 'M4', 'M2']
         };
 
-        const ALL_KNOWN_CABINETS = CABINETS.SL_SERIES
-            .concat(CABINETS.STANDARD)
+        const LINE_ARRAY_CABINETS = CABINETS.SL_SERIES.concat(CABINETS.STANDARD);
+        const ALL_KNOWN_CABINETS = LINE_ARRAY_CABINETS
             .concat(CABINETS.SUBS)
             .concat(CABINETS.POINT_SOURCE);
 
@@ -217,16 +219,18 @@
         }
 
         function normalizeCabinetFromText(raw) {
-            const s = String(raw || '');
-            for (let i = 0; i < ALL_KNOWN_CABINETS.length; i++) {
-                const cab = ALL_KNOWN_CABINETS[i];
-                if (s.toUpperCase().indexOf(cab.toUpperCase()) !== -1) return cab;
+            const s = String(raw || '').toUpperCase();
+            // Sort by length descending so XSL12 matches before XSL8/XSL, V10P before V8, etc.
+            const sorted = ALL_KNOWN_CABINETS.slice().sort(function(a, b) { return b.length - a.length; });
+            for (let i = 0; i < sorted.length; i++) {
+                const cab = sorted[i];
+                if (s.indexOf(cab.toUpperCase()) !== -1) return cab;
             }
-            if (/\bXSL\b/i.test(s)) return 'XSL8';
-            if (/\bKSL\b/i.test(s)) return 'KSL8';
-            if (/\bGSL\b/i.test(s)) return 'GSL8';
-            if (/\bV-SERIES\b/i.test(s)) return 'V8';
-            if (/\bY-SERIES\b/i.test(s)) return 'Y8';
+            if (/\bXSL\b/.test(s)) return 'XSL8';
+            if (/\bKSL\b/.test(s)) return 'KSL8';
+            if (/\bGSL\b/.test(s)) return 'GSL8';
+            if (/\bV-SERIES\b/.test(s)) return 'V8';
+            if (/\bY-SERIES\b/.test(s)) return 'Y8';
             return 'V8';
         }
 
@@ -235,6 +239,19 @@
             if (m.indexOf('D90') !== -1 || m.indexOf('D80') !== -1) return 'd90';
             if (m.indexOf('D40') !== -1) return 'd40';
             return 'd20';
+        }
+
+        function getSecondBoxLabel(src) {
+            const isLineArray = CABINETS.SL_SERIES.includes(src.cabinet) || CABINETS.STANDARD.includes(src.cabinet);
+            if (!isLineArray) return '';
+            if ((src.quantity2 || 0) > 0 && src.cabinet2) return src.cabinet2;
+            return '';
+        }
+
+        function formatSourceCabinetSummary(src) {
+            const c2 = getSecondBoxLabel(src);
+            if (c2) return src.cabinet + ' + ' + c2;
+            return src.cabinet;
         }
 
         // Parse native ArrayCalc .dbpr (SQLite 3) file
@@ -252,7 +269,7 @@
                 const racksRows = queryRows(db, 'SELECT DeviceId, Name FROM Racks');
                 const rackConfigRows = queryRows(db, 'SELECT DeviceId, RackId, OrderIndex, PositionIndex FROM RackConfigurations');
                 const ampChRows = queryRows(db, 'SELECT DeviceId, AmplifierChannel, Name FROM AmplifierChannels');
-                const sgRows = queryRows(db, 'SELECT SourceGroupId, Name, ArrayProcessingEnable, Symmetric, Mounting FROM SourceGroups ORDER BY OrderIndex ASC');
+                const sgRows = queryRows(db, 'SELECT SourceGroupId, Name, ArrayProcessingEnable, LinkMode, Symmetric, Mounting FROM SourceGroups');
                 const sgAddRows = queryRows(db, 'SELECT SourceGroupId, System, BoxType FROM SourceGroupsAdditionalData');
                 const cabRows = queryRows(db, 'SELECT CabinetId, DeviceId, AmplifierChannel, SourceGroupId, PositionIndex, OrderIndex FROM Cabinets');
                 const cabAddRows = queryRows(db, 'SELECT CabinetId, Name, CabinetsPerPosition FROM CabinetsAdditionalData');
@@ -262,13 +279,15 @@
                     sgMap[sg.SourceGroupId] = {
                         id: sg.SourceGroupId,
                         name: sg.Name || ('Source ' + sg.SourceGroupId),
+                        orderIndex: sg.OrderIndex,
                         isAP: Boolean(sg.ArrayProcessingEnable),
-                        isStereo: Boolean(sg.Symmetric),
+                        isLinked: Boolean(sg.LinkMode),
+                        isSymmetric: Boolean(sg.Symmetric),
                         mounting: sg.Mounting,
                         system: '',
                         boxType: '',
-                        cabinetCount: 0,
-                        cabNames: []
+                        cabCounts: {},
+                        cabOrder: []
                     };
                 });
 
@@ -292,8 +311,13 @@
                     const sg = sgMap[cab.SourceGroupId];
                     const ca = cabAddMap[cab.CabinetId] || {};
                     if (sg) {
-                        sg.cabinetCount += 1;
-                        if (ca.Name) sg.cabNames.push(ca.Name);
+                        const rawCabName = ca.Name || sg.boxType || sg.system || sg.name;
+                        const normCab = normalizeCabinetFromText(rawCabName);
+                        if (!sg.cabCounts[normCab]) {
+                            sg.cabCounts[normCab] = 0;
+                            sg.cabOrder.push(normCab);
+                        }
+                        sg.cabCounts[normCab] += 1;
                     }
                     if (cab.DeviceId !== null && cab.DeviceId !== undefined && cab.AmplifierChannel !== null && cab.AmplifierChannel !== undefined) {
                         const key = cab.DeviceId + ':' + cab.AmplifierChannel;
@@ -306,34 +330,65 @@
                             system: sg ? sg.system : '',
                             boxType: sg ? sg.boxType : '',
                             isAP: sg ? sg.isAP : false,
-                            isStereo: sg ? sg.isStereo : false
+                            isSymmetric: sg ? sg.isSymmetric : false
                         });
                     }
                 });
 
-                // Build source cards from SourceGroups that have cabinets
-                const builtSources = [];
-                sgRows.forEach(function(sgRow) {
+                // Merge symmetric L/R pairs (ArrayCalc stores two SourceGroups with identical Name)
+                const mergedByName = {};
+                const mergedOrder = [];
+                sgRows.slice().sort(function(a, b) {
+                    const ao = (a.OrderIndex < 0 ? 999 : a.OrderIndex);
+                    const bo = (b.OrderIndex < 0 ? 999 : b.OrderIndex);
+                    return ao - bo;
+                }).forEach(function(sgRow) {
                     const sg = sgMap[sgRow.SourceGroupId];
-                    if (!sg || sg.cabinetCount === 0) return;
-                    const nameLower = sg.name.toLowerCase();
-                    if (nameLower.indexOf('unused') !== -1) return;
+                    if (!sg || sg.cabOrder.length === 0) return;
+                    if (sg.name.toLowerCase().indexOf('unused') !== -1) return;
 
-                    const cabHint = (sg.boxType || '') + ' ' + (sg.system || '') + ' ' + (sg.cabNames[0] || '') + ' ' + sg.name;
-                    const cabinet = normalizeCabinetFromText(cabHint);
-                    const isSL = CABINETS.SL_SERIES.includes(cabinet);
-                    const isSub = CABINETS.SUBS.includes(cabinet);
-                    const isStereo = sg.isStereo || /\bL\s*\/\s*R\b/i.test(sg.name);
-                    const isFlown = isSub && /array|flown|hang/i.test(sg.name);
-                    const perSideQty = isStereo ? Math.ceil(sg.cabinetCount / 2) : sg.cabinetCount;
+                    if (!mergedByName[sg.name]) {
+                        mergedByName[sg.name] = {
+                            id: sg.id,
+                            name: sg.name,
+                            groups: [sg],
+                            isAP: sg.isAP,
+                            isLinked: sg.isLinked,
+                            mounting: sg.mounting
+                        };
+                        mergedOrder.push(sg.name);
+                    } else {
+                        mergedByName[sg.name].groups.push(sg);
+                        if (sg.isAP) mergedByName[sg.name].isAP = true;
+                        if (sg.isLinked) mergedByName[sg.name].isLinked = true;
+                    }
+                });
+
+                const builtSources = [];
+                mergedOrder.forEach(function(name) {
+                    const m = mergedByName[name];
+                    // If merged from 2+ groups (L & R), take the primary (first) group as per-side box counts
+                    const isStereo = m.groups.length >= 2;
+                    const primary = m.groups[0];
+                    const cabTypes = primary.cabOrder.slice();
+                    const cab1 = cabTypes[0] || 'V8';
+                    const qty1 = primary.cabCounts[cab1] || 0;
+                    const cab2 = cabTypes[1] || '';
+                    const qty2 = cab2 ? (primary.cabCounts[cab2] || 0) : 0;
+
+                    const isSub = CABINETS.SUBS.includes(cab1);
+                    const isFlown = isSub && (primary.mounting === 0 || /array|flown|hang/i.test(name));
+                    const isLineArray = CABINETS.SL_SERIES.includes(cab1) || CABINETS.STANDARD.includes(cab1);
 
                     builtSources.push({
-                        id: sg.id,
-                        name: sg.name,
-                        cabinet: cabinet,
-                        quantity: perSideQty,
-                        isAP: isSL ? sg.isAP : sg.isAP,
-                        isLinked: false,
+                        id: m.id,
+                        name: name,
+                        cabinet: cab1,
+                        quantity: qty1,
+                        cabinet2: isLineArray ? (cab2 || cab1) : '',
+                        quantity2: isLineArray ? qty2 : 0,
+                        isAP: isLineArray ? m.isAP : false,
+                        isLinked: CABINETS.POINT_SOURCE.includes(cab1) ? m.isLinked : false,
                         isStereo: isStereo,
                         isFlown: isFlown
                     });
@@ -354,18 +409,18 @@
                     };
                 });
 
-                // Build channel patch array [Ch A, Ch B, Ch C, Ch D] for a device
+                // Strictly 1-based AmplifierChannel (1=Ch A, 2=Ch B, 3=Ch C, 4=Ch D)
                 function buildDeviceChannels(dev) {
                     const slots = [null, null, null, null];
                     for (let chIdx = 0; chIdx < 4; chIdx++) {
-                        // ArrayCalc AmplifierChannel can be 0-based (0..3) or 1-based (1..4)
-                        const chName = ampChNameMap[dev.deviceId + ':' + chIdx] || ampChNameMap[dev.deviceId + ':' + (chIdx + 1)] || '';
-                        const linkedCabs = cabsByAmpCh[dev.deviceId + ':' + chIdx] || cabsByAmpCh[dev.deviceId + ':' + (chIdx + 1)] || [];
+                        const acCh = chIdx + 1;
+                        const chName = ampChNameMap[dev.deviceId + ':' + acCh] || '';
+                        const linkedCabs = cabsByAmpCh[dev.deviceId + ':' + acCh] || [];
                         if (!chName && linkedCabs.length === 0) continue;
 
                         const firstCab = linkedCabs[0] || null;
                         const sourceName = firstCab && firstCab.sgName ? firstCab.sgName : (chName || dev.name);
-                        const cabHint = (firstCab ? (firstCab.boxType + ' ' + firstCab.system + ' ' + firstCab.cabName) : '') + ' ' + chName + ' ' + sourceName;
+                        const cabHint = (firstCab ? (firstCab.cabName + ' ' + firstCab.boxType + ' ' + firstCab.system) : '') + ' ' + chName + ' ' + sourceName;
                         const cabinet = normalizeCabinetFromText(cabHint);
                         const label = chName || (firstCab && firstCab.cabName) || ('Ch ' + CHANNEL_LABELS[chIdx]);
                         const isPairedBox = CABINETS.SL_SERIES.includes(cabinet) || cabinet === 'SL-SUB';
@@ -387,8 +442,8 @@
                     [0, 2].forEach(function(start) {
                         const a = slots[start];
                         const b = slots[start + 1];
-                        if (a && b && (a.cabinet === b.cabinet) && (CABINETS.SL_SERIES.includes(a.cabinet) || a.cabinet === 'SL-SUB')) {
-                            if (a.label === b.label || (!b.label && a.label)) {
+                        if (a && b && (CABINETS.SL_SERIES.includes(a.cabinet) || a.cabinet === 'SL-SUB')) {
+                            if (a.label === b.label) {
                                 const pk = 'dbpr-' + dev.deviceId + '-' + start;
                                 a.pairKey = pk;
                                 a.size = 2;
@@ -406,7 +461,6 @@
                     return slots;
                 }
 
-                // Group devices into their ArrayCalc racks (or unassigned rack)
                 const rackNameMap = {};
                 racksRows.forEach(function(r) { rackNameMap[r.DeviceId] = r.Name || ('Rack ' + r.DeviceId); });
 
@@ -451,7 +505,6 @@
                     });
                 });
 
-                // Group any remaining unassigned amps by model
                 const unassignedByModel = {};
                 ampDevices.forEach(function(d) {
                     if (assignedDevIds[d.DeviceId]) return;
@@ -493,7 +546,7 @@
             }
         }
 
-        // Parse ArrayCalc semicolon-delimited Parts List CSV
+        // Parse ArrayCalc semicolon-delimited Parts List CSV (merges mixed line-array boxes into 1 source)
         function parseArrayCalcPartsCSV(text) {
             const rawLines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(function(l) { return l.trim().length > 0; });
             if (rawLines.length < 2) throw new Error('CSV file looks empty or unreadable.');
@@ -550,23 +603,63 @@
                 const isStereoHint = /\bL\s*\/\s*R\b/i.test(origin);
                 const isFlownHint = /array|flown|hang|main|side/i.test(origin);
 
+                const first = items[0];
+                const isSL = CABINETS.SL_SERIES.includes(first.cabinet);
+                const isStandard = CABINETS.STANDARD.includes(first.cabinet);
+                const isLineArray = isSL || isStandard;
+                const isSub = CABINETS.SUBS.includes(first.cabinet);
+
+                if (isLineArray && items.length >= 2) {
+                    const second = items[1];
+                    const isStereo = isStereoHint && (first.qty >= 2 || second.qty >= 2);
+                    builtSources.push({
+                        id: idCounter++,
+                        name: origin,
+                        cabinet: first.cabinet,
+                        quantity: isStereo ? Math.ceil(first.qty / 2) : first.qty,
+                        cabinet2: second.cabinet,
+                        quantity2: isStereo ? Math.ceil(second.qty / 2) : second.qty,
+                        isAP: isSL,
+                        isLinked: false,
+                        isStereo: isStereo,
+                        isFlown: false
+                    });
+                    // Any 3rd+ box type falls back to its own card
+                    items.slice(2).forEach(function(item) {
+                        const s2 = isStereoHint && item.qty >= 2;
+                        builtSources.push({
+                            id: idCounter++,
+                            name: origin + ' (' + item.cabinet + ')',
+                            cabinet: item.cabinet,
+                            quantity: s2 ? Math.ceil(item.qty / 2) : item.qty,
+                            cabinet2: item.cabinet,
+                            quantity2: 0,
+                            isAP: CABINETS.SL_SERIES.includes(item.cabinet),
+                            isLinked: false,
+                            isStereo: s2,
+                            isFlown: false
+                        });
+                    });
+                    return;
+                }
+
                 items.forEach(function(item) {
-                    const isSL = CABINETS.SL_SERIES.includes(item.cabinet);
-                    const isStandard = CABINETS.STANDARD.includes(item.cabinet);
-                    const isSub = CABINETS.SUBS.includes(item.cabinet);
-                    const isLineArray = isSL || isStandard;
-                    const isFlown = isSub && isFlownHint;
-                    const canStereo = isLineArray || (isSub && isFlown);
+                    const itemIsSL = CABINETS.SL_SERIES.includes(item.cabinet);
+                    const itemIsStd = CABINETS.STANDARD.includes(item.cabinet);
+                    const itemIsSub = CABINETS.SUBS.includes(item.cabinet);
+                    const itemIsLA = itemIsSL || itemIsStd;
+                    const isFlown = itemIsSub && isFlownHint;
+                    const canStereo = itemIsLA || (itemIsSub && isFlown);
                     const isStereo = canStereo && isStereoHint && item.qty >= 2;
-                    const perSideQty = isStereo ? Math.ceil(item.qty / 2) : item.qty;
-                    const sourceName = items.length > 1 ? (origin + ' (' + item.cabinet + ')') : origin;
 
                     builtSources.push({
                         id: idCounter++,
-                        name: sourceName,
+                        name: items.length > 1 ? (origin + ' (' + item.cabinet + ')') : origin,
                         cabinet: item.cabinet,
-                        quantity: perSideQty,
-                        isAP: isSL,
+                        quantity: isStereo ? Math.ceil(item.qty / 2) : item.qty,
+                        cabinet2: itemIsLA ? item.cabinet : '',
+                        quantity2: 0,
+                        isAP: itemIsSL,
                         isLinked: false,
                         isStereo: isStereo,
                         isFlown: isFlown
@@ -658,7 +751,9 @@
                 return '<span class="badge">' + escapeHtml(r.shortName) + ' (' + escapeHtml(r.idRange) + ') &middot; ' + used + '/' + r.capacity + ' amps</span>';
             }).join('');
 
-            const sourceSummaryRows = sources.filter(function(s) { return (s.quantity || 0) > 0; }).map(function(s) {
+            const sourceSummaryRows = sources.filter(function(s) {
+                return (s.quantity || 0) > 0 || (s.quantity2 || 0) > 0;
+            }).map(function(s) {
                 const isLineArray = CABINETS.SL_SERIES.includes(s.cabinet) || CABINETS.STANDARD.includes(s.cabinet);
                 const isSub = CABINETS.SUBS.includes(s.cabinet);
                 const isPoint = CABINETS.POINT_SOURCE.includes(s.cabinet);
@@ -667,8 +762,17 @@
                 if (isLineArray) mode = (s.isStereo ? 'Stereo' : 'Mono') + ' / ' + (s.isAP ? 'AP' : 'Standard');
                 else if (isSub && s.isFlown) mode = 'Flown / ' + (s.isStereo ? 'Stereo' : 'Mono');
                 else if (isPoint) mode = s.isLinked ? 'Linked' : 'Unlinked';
-                const qtyLabel = isStereoActive ? (s.quantity + ' / side (' + (s.quantity * 2) + ' total)') : String(s.quantity);
-                return '<tr><td><strong>' + escapeHtml(s.name || 'Unnamed Source') + '</strong></td><td>' + escapeHtml(s.cabinet) + '</td><td>' + escapeHtml(qtyLabel) + '</td><td>' + escapeHtml(mode) + '</td></tr>';
+
+                const hasSecond = isLineArray && (s.quantity2 || 0) > 0 && s.cabinet2;
+                const cabText = hasSecond ? (s.cabinet + ' + ' + s.cabinet2) : s.cabinet;
+                const perSideTotal = (s.quantity || 0) + (hasSecond ? (s.quantity2 || 0) : 0);
+                const qtyLabel = hasSecond
+                    ? (isStereoActive
+                        ? (s.quantity + '× ' + s.cabinet + ' + ' + s.quantity2 + '× ' + s.cabinet2 + ' / side (' + (perSideTotal * 2) + ' total)')
+                        : (s.quantity + '× ' + s.cabinet + ' + ' + s.quantity2 + '× ' + s.cabinet2))
+                    : (isStereoActive ? (s.quantity + ' / side (' + (s.quantity * 2) + ' total)') : String(s.quantity));
+
+                return '<tr><td><strong>' + escapeHtml(s.name || 'Unnamed Source') + '</strong></td><td>' + escapeHtml(cabText) + '</td><td>' + escapeHtml(qtyLabel) + '</td><td>' + escapeHtml(mode) + '</td></tr>';
             }).join('');
 
             const rackSections = allocatedRacks.map(function(rack) {
@@ -801,44 +905,71 @@
             URL.revokeObjectURL(url);
         }
 
+        // Build demand units for one side of a source (supporting two box types on line arrays)
         function buildUnitsForSide(src, sideLabel) {
             const cab = src.cabinet;
-            const qty = src.quantity || 0;
+            const qty1 = src.quantity || 0;
             const isSL = CABINETS.SL_SERIES.includes(cab);
             const isStandardTop = CABINETS.STANDARD.includes(cab);
             const isSub = CABINETS.SUBS.includes(cab);
             const isPointSource = CABINETS.POINT_SOURCE.includes(cab);
+            const isLineArray = isSL || isStandardTop;
             const boxWord = isSub ? 'Sub' : 'Box';
             const prefix = sideLabel ? (sideLabel + ' ') : '';
             const units = [];
 
-            if (isSL) {
-                if (src.isAP) {
-                    for (let i = 1; i <= qty; i++) units.push({ size: 2, label: prefix + boxWord + ' ' + i });
-                } else {
-                    for (let i = 1; i <= qty; i += 2) {
-                        units.push({ size: 2, label: i + 1 <= qty ? (prefix + boxWord + ' ' + i + ' & ' + (i + 1)) : (prefix + boxWord + ' ' + i) });
+            if (isLineArray) {
+                const qty2 = (src.quantity2 || 0) > 0 && src.cabinet2 ? src.quantity2 : 0;
+                const cab2 = qty2 > 0 ? src.cabinet2 : '';
+                const totalQty = qty1 + qty2;
+                const boxes = [];
+                for (let i = 0; i < qty1; i++) boxes.push(cab);
+                for (let i = 0; i < qty2; i++) boxes.push(cab2);
+
+                if (isSL) {
+                    if (src.isAP) {
+                        for (let i = 0; i < totalQty; i++) {
+                            units.push({ size: 2, cabinet: boxes[i], label: prefix + boxWord + ' ' + (i + 1) });
+                        }
+                    } else {
+                        for (let i = 0; i < totalQty; i += 2) {
+                            units.push({
+                                size: 2,
+                                cabinet: boxes[i],
+                                label: i + 1 < totalQty ? (prefix + boxWord + ' ' + (i + 1) + ' & ' + (i + 2)) : (prefix + boxWord + ' ' + (i + 1))
+                            });
+                        }
                     }
-                }
-            } else if (isStandardTop) {
-                if (src.isAP) {
-                    for (let i = 1; i <= qty; i++) units.push({ size: 1, label: prefix + boxWord + ' ' + i });
                 } else {
-                    for (let i = 1; i <= qty; i += 2) {
-                        units.push({ size: 1, label: i + 1 <= qty ? (prefix + boxWord + 'es ' + i + '–' + (i + 1)) : (prefix + boxWord + ' ' + i) });
+                    if (src.isAP) {
+                        for (let i = 0; i < totalQty; i++) {
+                            units.push({ size: 1, cabinet: boxes[i], label: prefix + boxWord + ' ' + (i + 1) });
+                        }
+                    } else {
+                        for (let i = 0; i < totalQty; i += 2) {
+                            units.push({
+                                size: 1,
+                                cabinet: boxes[i],
+                                label: i + 1 < totalQty ? (prefix + boxWord + 'es ' + (i + 1) + '–' + (i + 2)) : (prefix + boxWord + ' ' + (i + 1))
+                            });
+                        }
                     }
                 }
             } else if (isSub) {
-                for (let i = 1; i <= qty; i++) units.push({ size: cab === 'SL-SUB' ? 2 : 1, label: prefix + boxWord + ' ' + i });
+                for (let i = 1; i <= qty1; i++) {
+                    units.push({ size: cab === 'SL-SUB' ? 2 : 1, cabinet: cab, label: prefix + boxWord + ' ' + i });
+                }
             } else if (isPointSource) {
                 if (cab === 'M2') {
-                    for (let i = 1; i <= qty; i++) units.push({ size: src.isLinked ? 1 : 2, label: prefix + boxWord + ' ' + i });
+                    for (let i = 1; i <= qty1; i++) {
+                        units.push({ size: src.isLinked ? 1 : 2, cabinet: cab, label: prefix + boxWord + ' ' + i });
+                    }
                 } else if (src.isLinked) {
-                    for (let i = 1; i <= qty; i += 2) {
-                        units.push({ size: 1, label: i + 1 <= qty ? (prefix + boxWord + 'es ' + i + '–' + (i + 1)) : (prefix + boxWord + ' ' + i) });
+                    for (let i = 1; i <= qty1; i += 2) {
+                        units.push({ size: 1, cabinet: cab, label: i + 1 <= qty1 ? (prefix + boxWord + 'es ' + i + '–' + (i + 1)) : (prefix + boxWord + ' ' + i) });
                     }
                 } else {
-                    for (let i = 1; i <= qty; i++) units.push({ size: 1, label: prefix + boxWord + ' ' + i });
+                    for (let i = 1; i <= qty1; i++) units.push({ size: 1, cabinet: cab, label: prefix + boxWord + ' ' + i });
                 }
             }
             return units;
@@ -846,15 +977,14 @@
 
         function buildDemandUnits(src) {
             const cab = src.cabinet;
-            const qty = src.quantity || 0;
-            if (qty <= 0) return [];
+            const totalQty = (src.quantity || 0) + ((CABINETS.SL_SERIES.includes(cab) || CABINETS.STANDARD.includes(cab)) ? (src.quantity2 || 0) : 0);
+            if (totalQty <= 0) return [];
 
             const isSL = CABINETS.SL_SERIES.includes(cab);
             const isStandardTop = CABINETS.STANDARD.includes(cab);
             const isSub = CABINETS.SUBS.includes(cab);
             const isLineArray = isSL || isStandardTop;
             const supportsStereo = isLineArray || (isSub && src.isFlown);
-            const tier = (cab === 'SL-SUB' || cab === 'M2') ? 'd90_only' : (isSL ? 'sl_top' : 'standard');
             const modeLabel = isLineArray
                 ? (src.isAP ? 'AP' : 'Standard')
                 : (CABINETS.POINT_SOURCE.includes(cab)
@@ -866,12 +996,14 @@
             sides.forEach(function(side) {
                 const units = buildUnitsForSide(src, side);
                 units.forEach(function(u, idx) {
+                    const uCab = u.cabinet || cab;
+                    const uTier = (uCab === 'SL-SUB' || uCab === 'M2') ? 'd90_only' : (CABINETS.SL_SERIES.includes(uCab) ? 'sl_top' : 'standard');
                     demands.push({
                         sourceId: src.id,
                         sourceName: src.name || 'Unnamed Source',
-                        cabinet: cab,
+                        cabinet: uCab,
                         side: side === 'L' ? 'Left' : (side === 'R' ? 'Right' : null),
-                        tier: tier,
+                        tier: uTier,
                         modeLabel: modeLabel,
                         label: u.label,
                         size: u.size,
@@ -885,9 +1017,9 @@
 
         function App() {
             const [sources, setSources] = useState([
-                { id: 1, name: 'Main L/R', cabinet: 'XSL8', quantity: 8, isAP: true, isLinked: false, isStereo: true, isFlown: false },
-                { id: 2, name: 'Subs', cabinet: 'SL-SUB', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false },
-                { id: 3, name: 'Front Fills', cabinet: 'Y10P', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false }
+                { id: 1, name: 'Main L/R', cabinet: 'XSL8', quantity: 4, cabinet2: 'XSL12', quantity2: 4, isAP: true, isLinked: false, isStereo: true, isFlown: false },
+                { id: 2, name: 'Subs', cabinet: 'SL-SUB', quantity: 4, cabinet2: '', quantity2: 0, isAP: false, isLinked: false, isStereo: false, isFlown: false },
+                { id: 3, name: 'Front Fills', cabinet: 'Y10P', quantity: 4, cabinet2: '', quantity2: 0, isAP: false, isLinked: false, isStereo: false, isFlown: false }
             ]);
             const [selectedRackId, setSelectedRackId] = useState(null);
             const [customRacks, setCustomRacks] = useState(null);
@@ -1004,12 +1136,25 @@
 
             const addSource = () => {
                 clearCustom();
-                setSources([...sources, { id: Date.now(), name: 'Source ' + (sources.length + 1), cabinet: 'V8', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false }]);
+                setSources([...sources, { id: Date.now(), name: 'Source ' + (sources.length + 1), cabinet: 'V8', quantity: 4, cabinet2: 'V12', quantity2: 0, isAP: false, isLinked: false, isStereo: false, isFlown: false }]);
             };
 
             const updateSource = (id, field, value) => {
                 clearCustom();
-                setSources(sources.map(src => src.id === id ? { ...src, [field]: value } : src));
+                setSources(sources.map(src => {
+                    if (src.id !== id) return src;
+                    const updated = { ...src, [field]: value };
+                    if (field === 'cabinet') {
+                        const nowLineArray = CABINETS.SL_SERIES.includes(value) || CABINETS.STANDARD.includes(value);
+                        if (!nowLineArray) {
+                            updated.cabinet2 = '';
+                            updated.quantity2 = 0;
+                        } else if (!updated.cabinet2) {
+                            updated.cabinet2 = value.replace('8', '12');
+                        }
+                    }
+                    return updated;
+                }));
             };
 
             const removeSource = (id) => {
@@ -1019,33 +1164,35 @@
 
             const getSourceRequirements = (src) => {
                 const cab = src.cabinet;
-                const qty = src.quantity || 0;
+                const qty1 = src.quantity || 0;
                 const isSL = CABINETS.SL_SERIES.includes(cab);
                 const isStandardTop = CABINETS.STANDARD.includes(cab);
                 const isSub = CABINETS.SUBS.includes(cab);
                 const isPointSource = CABINETS.POINT_SOURCE.includes(cab);
                 const isLineArray = isSL || isStandardTop;
                 const supportsStereo = isLineArray || (isSub && src.isFlown);
+                const qty2 = isLineArray ? (src.quantity2 || 0) : 0;
+                const totalBoxesPerSide = qty1 + qty2;
 
                 let channelsPerSide = 0;
                 let calcText = '';
 
                 if (isSL) {
-                    channelsPerSide = src.isAP ? qty * 2 : Math.ceil(qty / 2) * 2;
+                    channelsPerSide = src.isAP ? totalBoxesPerSide * 2 : Math.ceil(totalBoxesPerSide / 2) * 2;
                     calcText = src.isAP ? '2 ch / box (AP)' : '2 ch / pair (Std)';
                 } else if (isStandardTop) {
-                    channelsPerSide = src.isAP ? qty : Math.ceil(qty / 2);
+                    channelsPerSide = src.isAP ? totalBoxesPerSide : Math.ceil(totalBoxesPerSide / 2);
                     calcText = src.isAP ? '1 ch / box (AP)' : '0.5 ch / box (Std)';
                 } else if (isSub) {
-                    channelsPerSide = cab === 'SL-SUB' ? qty * 2 : qty;
+                    channelsPerSide = cab === 'SL-SUB' ? qty1 * 2 : qty1;
                     calcText = cab === 'SL-SUB' ? '2 ch / sub' : '1 ch / sub';
                     if (src.isFlown) calcText += ' (Flown)';
                 } else if (isPointSource) {
                     if (cab === 'M2') {
-                        channelsPerSide = src.isLinked ? qty : qty * 2;
+                        channelsPerSide = src.isLinked ? qty1 : qty1 * 2;
                         calcText = src.isLinked ? '1 ch / box (Linked)' : '2 ch / box (Unlinked)';
                     } else {
-                        channelsPerSide = src.isLinked ? Math.ceil(qty / 2) : qty;
+                        channelsPerSide = src.isLinked ? Math.ceil(qty1 / 2) : qty1;
                         calcText = src.isLinked ? '0.5 ch / box (Linked)' : '1 ch / box (Unlinked)';
                     }
                 }
@@ -1054,7 +1201,7 @@
                 if (stereoMultiplier === 2) calcText += ' × 2 (Stereo)';
                 const totalChannels = channelsPerSide * stereoMultiplier;
 
-                return { totalChannels, ampsRequired: Math.ceil(totalChannels / 4), calcText, isLineArray, isSL, isSub, isPointSource, supportsStereo };
+                return { totalChannels, totalBoxesPerSide, ampsRequired: Math.ceil(totalChannels / 4), calcText, isLineArray, isSL, isSub, isPointSource, supportsStereo };
             };
 
             const { totalAmps, totalChannelsAll, autoRacks, allDemandUnits, impossible } = useMemo(() => {
@@ -1484,7 +1631,7 @@
                                 ) : importNotice.kind === 'dbpr' ? (
                                     <div className="space-y-1">
                                         <div>
-                                            <strong>Imported ArrayCalc Project ({importNotice.filename}):</strong> {importNotice.sourceCount} source(s), <strong>{importNotice.rackCount} rack(s)</strong>, and <strong>{importNotice.ampCount} amp(s)</strong> loaded with exact device IDs and channel patch.
+                                            <strong>Imported ArrayCalc Project ({importNotice.filename}):</strong> {importNotice.sourceCount} source(s) merged (with dual box types where mixed), <strong>{importNotice.rackCount} rack(s)</strong>, and <strong>{importNotice.ampCount} amp(s)</strong> loaded with exact device IDs and 1-based channel patch.
                                         </div>
                                         <div className="text-xs text-sky-200/80">
                                             Click any rack in the bottom bar to inspect or edit the imported patch, or export straight to PDF/HTML/CSV.
@@ -1513,7 +1660,12 @@
                             const req = getSourceRequirements(source);
                             const numArrays = (req.supportsStereo && source.isStereo) ? 2 : 1;
                             const showFlybar = req.isLineArray || (req.isSub && source.isFlown);
-                            const cabClass = req.isSub ? 'sub' : (req.isPointSource ? 'point-source' : (req.isSL ? 'sl-series' : 'line-array'));
+                            const cabClass1 = req.isSub ? 'sub' : (req.isPointSource ? 'point-source' : (req.isSL ? 'sl-series' : 'line-array'));
+                            const cabClass2 = req.isSL ? 'sl-series-2' : 'line-array-2';
+                            const qty1 = source.quantity || 0;
+                            const qty2 = req.isLineArray ? (source.quantity2 || 0) : 0;
+                            const totalBoxes = qty1 + qty2;
+
                             return (
                                 <div key={source.id} className="bg-gray-800 rounded-xl border border-gray-700 shadow-xl overflow-hidden flex flex-col md:flex-row">
                                     <div className="p-6 flex-1 flex flex-col border-b md:border-b-0 md:border-r border-gray-700">
@@ -1523,9 +1675,10 @@
                                         </div>
 
                                         <div className="space-y-4 flex-1">
+                                            {/* Primary Cabinet Row */}
                                             <div className="grid grid-cols-2 gap-4">
                                                 <div>
-                                                    <label className="block text-sm font-medium text-gray-400 mb-2">Cabinet Type</label>
+                                                    <label className="block text-sm font-medium text-gray-400 mb-2">{req.isLineArray ? 'Box Type 1' : 'Cabinet Type'}</label>
                                                     <select value={source.cabinet} onChange={(e) => updateSource(source.id, 'cabinet', e.target.value)} className="w-full bg-gray-900 border border-gray-600 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-brand-500 outline-none">
                                                         <optgroup label="SL Series">{CABINETS.SL_SERIES.map(cab => <option key={cab} value={cab}>{cab}</option>)}</optgroup>
                                                         <optgroup label="Standard Tops">{CABINETS.STANDARD.map(cab => <option key={cab} value={cab}>{cab}</option>)}</optgroup>
@@ -1534,10 +1687,27 @@
                                                     </select>
                                                 </div>
                                                 <div>
-                                                    <label className="block text-sm font-medium text-gray-400 mb-2">Boxes {numArrays > 1 ? '(Per Side)' : ''}</label>
+                                                    <label className="block text-sm font-medium text-gray-400 mb-2">Qty {numArrays > 1 ? '(Per Side)' : ''}</label>
                                                     <input type="number" min="0" value={source.quantity} onChange={(e) => updateSource(source.id, 'quantity', Math.max(0, parseInt(e.target.value, 10) || 0))} className="w-full bg-gray-900 border border-gray-600 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-brand-500 outline-none" />
                                                 </div>
                                             </div>
+
+                                            {/* Optional Second Box Type Row for Line Arrays */}
+                                            {req.isLineArray && (
+                                                <div className="grid grid-cols-2 gap-4 pt-1 border-t border-gray-700/60">
+                                                    <div>
+                                                        <label className="block text-xs font-medium text-sky-400/90 mb-1.5">Box Type 2 (Optional)</label>
+                                                        <select value={source.cabinet2 || source.cabinet} onChange={(e) => updateSource(source.id, 'cabinet2', e.target.value)} className="w-full bg-gray-900 border border-sky-500/40 rounded-lg px-4 py-2 text-sm text-white focus:ring-2 focus:ring-brand-500 outline-none">
+                                                            <optgroup label="SL Series">{CABINETS.SL_SERIES.map(cab => <option key={cab} value={cab}>{cab}</option>)}</optgroup>
+                                                            <optgroup label="Standard Tops">{CABINETS.STANDARD.map(cab => <option key={cab} value={cab}>{cab}</option>)}</optgroup>
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-xs font-medium text-sky-400/90 mb-1.5">Qty 2 {numArrays > 1 ? '(Per Side)' : ''}</label>
+                                                        <input type="number" min="0" value={source.quantity2 || 0} onChange={(e) => updateSource(source.id, 'quantity2', Math.max(0, parseInt(e.target.value, 10) || 0))} className="w-full bg-gray-900 border border-sky-500/40 rounded-lg px-4 py-2 text-sm text-white focus:ring-2 focus:ring-brand-500 outline-none" />
+                                                    </div>
+                                                </div>
+                                            )}
 
                                             {req.isLineArray && (
                                                 <div className="flex flex-col gap-2 mt-2">
@@ -1603,16 +1773,25 @@
                                     <div className="w-full md:w-64 bg-gray-900 p-6 flex flex-col items-center justify-start min-h-[300px] overflow-auto visualizer-scroll">
                                         <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-6 w-full text-center">Array Preview</div>
                                         <div className="w-full flex-1 flex justify-center gap-6 pb-4 max-h-[350px]">
-                                            {source.quantity > 0 ? Array.from({ length: numArrays }).map((_, arrIdx) => (
+                                            {totalBoxes > 0 ? Array.from({ length: numArrays }).map((_, arrIdx) => (
                                                 <div key={arrIdx} className="flex flex-col items-center flex-shrink-0">
                                                     {showFlybar && <div className="flybar"></div>}
-                                                    {Array.from({ length: Math.min(source.quantity, 40) }).map((_, idx) => (
-                                                        <div key={idx} className={'cabinet ' + cabClass}><div className="cabinet-grille"></div></div>
+                                                    {Array.from({ length: Math.min(qty1, 40) }).map((_, idx) => (
+                                                        <div key={'b1-' + idx} className={'cabinet ' + cabClass1} title={source.cabinet}><div className="cabinet-grille"></div></div>
                                                     ))}
-                                                    {source.quantity > 40 && <div className="text-xs text-gray-500 mt-3 italic">+ {source.quantity - 40} more</div>}
+                                                    {Array.from({ length: Math.min(qty2, Math.max(0, 40 - qty1)) }).map((_, idx) => (
+                                                        <div key={'b2-' + idx} className={'cabinet ' + cabClass2} title={source.cabinet2}><div className="cabinet-grille"></div></div>
+                                                    ))}
+                                                    {totalBoxes > 40 && <div className="text-xs text-gray-500 mt-3 italic">+ {totalBoxes - 40} more</div>}
                                                 </div>
                                             )) : <div className="text-sm text-gray-600 italic mt-10">No cabinets</div>}
                                         </div>
+                                        {req.isLineArray && qty2 > 0 && (
+                                            <div className="flex items-center gap-3 text-[10px] text-gray-400 mt-2">
+                                                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 border border-gray-700 bg-gray-800 inline-block"></span>{source.cabinet}</span>
+                                                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 border border-sky-500 bg-gray-800 inline-block"></span>{source.cabinet2}</span>
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
                             );
