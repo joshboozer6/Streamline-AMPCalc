@@ -169,7 +169,8 @@
 
         // Escape HTML safely for standalone exported patch sheet
         function escapeHtml(str) {
-            return String(str ?? '')
+            const safe = (str === null || str === undefined) ? '' : String(str);
+            return safe
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
@@ -179,257 +180,219 @@
 
         // Escape CSV cell safely
         function csvCell(val) {
-            const s = String(val ?? '');
-            if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+            const s = (val === null || val === undefined) ? '' : String(val);
+            if (/[",\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
             return s;
         }
 
         // Generate a completely self-contained, print-friendly HTML patch sheet
-        function generatePatchSheetHTML(allocatedRacks, sources, totalAmps, autoPrint = false) {
+        function generatePatchSheetHTML(allocatedRacks, sources, totalAmps, autoPrint) {
             const timestamp = new Date().toLocaleString();
-            const rackSummaryBadges = allocatedRacks.map(r => {
+
+            const rackSummaryBadges = allocatedRacks.map(function(r) {
                 const used = r.amps.filter(Boolean).length;
-                return `<span class="badge">${escapeHtml(r.shortName)} &middot; ${used}/${r.capacity} amps</span>`; }).join('');  const sourceSummaryRows = sources .filter(s => (s.quantity \vert{}\vert{} 0) > 0) .map(s => { const isLineArray = CABINETS.SL_SERIES.includes(s.cabinet) \vert{}\vert{} CABINETS.STANDARD.includes(s.cabinet); const isPoint = CABINETS.POINT_SOURCE.includes(s.cabinet); const mode = isLineArray ? `${s.isStereo ? 'Stereo' : 'Mono'} / ${s.isAP ? 'AP' : 'Standard'}` : isPoint ? (s.isLinked ? 'Linked' : 'Unlinked') : 'Subwoofer'; const qtyLabel = (isLineArray && s.isStereo) ? `${s.quantity} / side (${s.quantity * 2} total)` : `${s.quantity}`;
-                    return `<tr>
-                        <td><strong>${escapeHtml(s.name || 'Unnamed Source')}</strong></td>
-                        <td>${escapeHtml(s.cabinet)}</td>
-                        <td>${escapeHtml(qtyLabel)}</td>
-                        <td>${escapeHtml(mode)}</td>
-                    </tr>`;
-                }).join('');
-
-            const rackSections = allocatedRacks.map(rack => {
-                const used = rack.amps.filter(Boolean).length;
-                const rows = rack.amps.map((amp, idx) => {
-                    if (!amp) {
-                        return `<tr class="spare-row">
-                            <td class="slot-col">Slot ${idx + 1} (${escapeHtml(rack.ampModel)})</td>
-                            <td colspan="3" class="muted">Spare / Unassigned</td>
-                            <td class="muted">&mdash;</td>
-                            <td class="muted">&mdash;</td>
-                            <td class="muted">&mdash;</td>
-                            <td class="muted">&mdash;</td>
-                        </tr>`;
-                    }
-                    return `<tr>
-                        <td class="slot-col">Slot ${idx + 1} (${escapeHtml(rack.ampModel)})</td>
-                        <td><strong>${escapeHtml(amp.sourceName)}</strong></td>
-                        <td><span class="cab-pill">${escapeHtml(amp.cabinet)}</span></td>
-                        <td>${escapeHtml(amp.side ? `${amp.side} · ${amp.modeLabel}` : amp.modeLabel)}</td>
-                        ${amp.channels.map(ch => ch ? `<td>${escapeHtml(ch)}</td>` : `<td class="muted">Unused</td>`).join('')}
-                    </tr>`;
-                }).join('');
-
-                return `
-                <section class="rack-card">
-                    <div class="rack-header">
-                        <h2>${escapeHtml(rack.name)}</h2>
-                        <span class="rack-load">${used} /${rack.capacity} amps used</span>
-                    </div>
-                    <table>
-                        <thead>
-                            <tr>
-                                <th style="width: 14%">Slot</th>
-                                <th style="width: 16%">Source</th>
-                                <th style="width: 9%">Cabinet</th>
-                                <th style="width: 13%">Mode / Side</th>
-                                <th style="width: 12%">Ch A</th>
-                                <th style="width: 12%">Ch B</th>
-                                <th style="width: 12%">Ch C</th>
-                                <th style="width: 12%">Ch D</th>
-                            </tr>
-                        </thead>
-                        <tbody>${rows}</tbody>
-                    </table>
-                </section>`;
+                return '<span class="badge">' + escapeHtml(r.shortName) + ' &middot; ' + used + '/' + r.capacity + ' amps</span>';
             }).join('');
 
-            return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>d&amp;b Amp Rack Patch Sheet</title>
-<style>
-    * { box-sizing: border-box; }
-    body {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-        color: #111827;
-        background: #f3f4f6;
-        margin: 0;
-        padding: 24px;
-        line-height: 1.4;
-    }
-    .sheet {
-        max-width: 1120px;
-        margin: 0 auto;
-        background: #ffffff;
-        padding: 28px 32px;
-        border-radius: 10px;
-        box-shadow: 0 2px 12px rgba(0,0,0,0.08);
-    }
-    .header {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 16px;
-        border-bottom: 2px solid #111827;
-        padding-bottom: 14px;
-        margin-bottom: 18px;
-    }
-    .header h1 {
-        margin: 0 0 4px 0;
-        font-size: 22px;
-        letter-spacing: -0.02em;
-    }
-    .header p {
-        margin: 0;
-        font-size: 13px;
-        color: #4b5563;
-    }
-    .print-btn {
-        background: #0284c7;
-        color: #fff;
-        border: none;
-        padding: 8px 14px;
-        border-radius: 6px;
-        font-size: 13px;
-        font-weight: 600;
-        cursor: pointer;
-    }
-    .print-btn:hover { background: #0369a1; }
-    .meta-bar {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        align-items: center;
-        margin-bottom: 20px;
-    }
-    .badge {
-        background: #e0f2fe;
-        color: #0c4a6e;
-        border: 1px solid #bae6fd;
-        padding: 4px 10px;
-        border-radius: 999px;
-        font-size: 12px;
-        font-weight: 600;
-    }
-    .summary-box {
-        margin-bottom: 22px;
-    }
-    .summary-box h3 {
-        margin: 0 0 8px 0;
-        font-size: 12px;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: #4b5563;
-    }
-    .rack-card {
-        border: 1px solid #d1d5db;
-        border-radius: 8px;
-        overflow: hidden;
-        margin-bottom: 18px;
-        page-break-inside: avoid;
-        break-inside: avoid;
-    }
-    .rack-header {
-        background: #1f2937;
-        color: #ffffff;
-        padding: 10px 14px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }
-    .rack-header h2 {
-        margin: 0;
-        font-size: 15px;
-    }
-    .rack-load {
-        font-size: 12px;
-        background: rgba(255,255,255,0.14);
-        padding: 2px 8px;
-        border-radius: 4px;
-        font-weight: 600;
-    }
-    table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 12.5px;
-    }
-    th {
-        background: #f9fafb;
-        text-align: left;
-        padding: 8px 10px;
-        border-bottom: 1px solid #d1d5db;
-        font-size: 11px;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: #374151;
-    }
-    td {
-        padding: 8px 10px;
-        border-bottom: 1px solid #e5e7eb;
-        vertical-align: middle;
-    }
-    tr:last-child td { border-bottom: none; }
-    .slot-col {
-        font-weight: 600;
-        white-space: nowrap;
-        background: #f9fafb;
-    }
-    .cab-pill {
-        display: inline-block;
-        background: #eef2ff;
-        color: #3730a3;
-        font-weight: 600;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 11.5px;
-    }
-    .spare-row td {
-        background: #fafafa;
-    }
-    .muted {
-        color: #9ca3af;
-        font-style: italic;
-    }
-    @media print {
-        body { background: #fff; padding: 0; }
-        .sheet { box-shadow: none; padding: 0; max-width: none; }
-        .print-btn { display: none; }
-        .rack-header { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-        .badge, .cab-pill, .slot-col, th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    }
-</style>
-</head>
-<body>
-<div class="sheet">
-    <div class="header">
-        <div>
-            <h1>d&amp;b Amp Rack Patch Sheet</h1>
-            <p>Generated ${escapeHtml(timestamp)} &middot; Total Amps: <strong>${totalAmps}</strong> &middot; Racks: <strong>${allocatedRacks.length}</strong></p>
-        </div>
-        <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
-    </div>
+            const sourceSummaryRows = sources
+                .filter(function(s) { return (s.quantity || 0) > 0; })
+                .map(function(s) {
+                    const isLineArray = CABINETS.SL_SERIES.includes(s.cabinet) || CABINETS.STANDARD.includes(s.cabinet);
+                    const isPoint = CABINETS.POINT_SOURCE.includes(s.cabinet);
+                    let mode = 'Subwoofer';
+                    if (isLineArray) {
+                        mode = (s.isStereo ? 'Stereo' : 'Mono') + ' / ' + (s.isAP ? 'AP' : 'Standard');
+                    } else if (isPoint) {
+                        mode = s.isLinked ? 'Linked' : 'Unlinked';
+                    }
+                    const qtyLabel = (isLineArray && s.isStereo)
+                        ? s.quantity + ' / side (' + (s.quantity * 2) + ' total)'
+                        : String(s.quantity);
 
-    <div class="meta-bar">${rackSummaryBadges}</div>
+                    return '<tr>' +
+                        '<td><strong>' + escapeHtml(s.name || 'Unnamed Source') + '</strong></td>' +
+                        '<td>' + escapeHtml(s.cabinet) + '</td>' +
+                        '<td>' + escapeHtml(qtyLabel) + '</td>' +
+                        '<td>' + escapeHtml(mode) + '</td>' +
+                        '</tr>';
+                }).join('');
 
-    ${sourceSummaryRows ? `
-    <div class="summary-box">
-        <h3>System Sources Overview</h3>
-        <table>
-            <thead>
-                <tr>
-                    <th>Source</th>
-                    <th>Cabinet</th>
-                    <th>Quantity</th>
-                    <th>Config</th>
-                </tr>
-            </thead>
-            <tbody>${sourceSummaryRows}</tbody>
-        </table>
-    </div>` : ''}
+            const rackSections = allocatedRacks.map(function(rack) {
+                const used = rack.amps.filter(Boolean).length;
+                const rows = rack.amps.map(function(amp, idx) {
+                    if (!amp) {
+                        return '<tr class="spare-row">' +
+                            '<td class="slot-col">Slot ' + (idx + 1) + ' (' + escapeHtml(rack.ampModel) + ')</td>' +
+                            '<td colspan="3" class="muted">Spare / Unassigned</td>' +
+                            '<td class="muted">&mdash;</td>' +
+                            '<td class="muted">&mdash;</td>' +
+                            '<td class="muted">&mdash;</td>' +
+                            '<td class="muted">&mdash;</td>' +
+                            '</tr>';
+                    }
+                    const modeText = amp.side ? (amp.side + ' · ' + amp.modeLabel) : amp.modeLabel;
+                    const chCells = amp.channels.map(function(ch) {
+                        return ch ? ('<td>' + escapeHtml(ch) + '</td>') : '<td class="muted">Unused</td>';
+                    }).join('');
 
-    ${rackSections}
-</div>
-${autoPrint ? '<script>window.addEventListener("
+                    return '<tr>' +
+                        '<td class="slot-col">Slot ' + (idx + 1) + ' (' + escapeHtml(rack.ampModel) + ')</td>' +
+                        '<td><strong>' + escapeHtml(amp.sourceName) + '</strong></td>' +
+                        '<td><span class="cab-pill">' + escapeHtml(amp.cabinet) + '</span></td>' +
+                        '<td>' + escapeHtml(modeText) + '</td>' +
+                        chCells +
+                        '</tr>';
+                }).join('');
+
+                return '<section class="rack-card">' +
+                    '<div class="rack-header">' +
+                        '<h2>' + escapeHtml(rack.name) + '</h2>' +
+                        '<span class="rack-load">' + used + ' / ' + rack.capacity + ' amps used</span>' +
+                    '</div>' +
+                    '<table>' +
+                        '<thead><tr>' +
+                            '<th style="width: 14%">Slot</th>' +
+                            '<th style="width: 16%">Source</th>' +
+                            '<th style="width: 9%">Cabinet</th>' +
+                            '<th style="width: 13%">Mode / Side</th>' +
+                            '<th style="width: 12%">Ch A</th>' +
+                            '<th style="width: 12%">Ch B</th>' +
+                            '<th style="width: 12%">Ch C</th>' +
+                            '<th style="width: 12%">Ch D</th>' +
+                        '</tr></thead>' +
+                        '<tbody>' + rows + '</tbody>' +
+                    '</table>' +
+                    '</section>';
+            }).join('');
+
+            const sourcesBlock = sourceSummaryRows
+                ? '<div class="summary-box">' +
+                    '<h3>System Sources Overview</h3>' +
+                    '<table><thead><tr><th>Source</th><th>Cabinet</th><th>Quantity</th><th>Config</th></tr></thead>' +
+                    '<tbody>' + sourceSummaryRows + '</tbody></table>' +
+                  '</div>'
+                : '';
+
+            const printScript = autoPrint
+                ? ('<' + 'script>window.addEventListener("load", function() { window.print(); });<' + '/script>')
+                : '';
+
+            const parts = [
+                '<!DOCTYPE html>',
+                '<html lang="en">',
+                '<head>',
+                '<meta charset="UTF-8">',
+                '<meta name="viewport" content="width=device-width, initial-scale=1.0">',
+                '<title>d&amp;b Amp Rack Patch Sheet</title>',
+                '<style>',
+                '* { box-sizing: border-box; }',
+                'body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; color: #111827; background: #f3f4f6; margin: 0; padding: 24px; line-height: 1.4; }',
+                '.sheet { max-width: 1120px; margin: 0 auto; background: #ffffff; padding: 28px 32px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); }',
+                '.header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #111827; padding-bottom: 14px; margin-bottom: 18px; }',
+                '.header h1 { margin: 0 0 4px 0; font-size: 22px; letter-spacing: -0.02em; }',
+                '.header p { margin: 0; font-size: 13px; color: #4b5563; }',
+                '.print-btn { background: #0284c7; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; }',
+                '.print-btn:hover { background: #0369a1; }',
+                '.meta-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 20px; }',
+                '.badge { background: #e0f2fe; color: #0c4a6e; border: 1px solid #bae6fd; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }',
+                '.summary-box { margin-bottom: 22px; }',
+                '.summary-box h3 { margin: 0 0 8px 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: #4b5563; }',
+                '.rack-card { border: 1px solid #d1d5db; border-radius: 8px; overflow: hidden; margin-bottom: 18px; page-break-inside: avoid; break-inside: avoid; }',
+                '.rack-header { background: #1f2937; color: #ffffff; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; }',
+                '.rack-header h2 { margin: 0; font-size: 15px; }',
+                '.rack-load { font-size: 12px; background: rgba(255,255,255,0.14); padding: 2px 8px; border-radius: 4px; font-weight: 600; }',
+                'table { width: 100%; border-collapse: collapse; font-size: 12.5px; }',
+                'th { background: #f9fafb; text-align: left; padding: 8px 10px; border-bottom: 1px solid #d1d5db; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #374151; }',
+                'td { padding: 8px 10px; border-bottom: 1px solid #e5e7eb; vertical-align: middle; }',
+                'tr:last-child td { border-bottom: none; }',
+                '.slot-col { font-weight: 600; white-space: nowrap; background: #f9fafb; }',
+                '.cab-pill { display: inline-block; background: #eef2ff; color: #3730a3; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 11.5px; }',
+                '.spare-row td { background: #fafafa; }',
+                '.muted { color: #9ca3af; font-style: italic; }',
+                '@media print { body { background: #fff; padding: 0; } .sheet { box-shadow: none; padding: 0; max-width: none; } .print-btn { display: none; } .rack-header, .badge, .cab-pill, .slot-col, th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }',
+                '</style>',
+                '</head>',
+                '<body>',
+                '<div class="sheet">',
+                '<div class="header">',
+                '<div><h1>d&amp;b Amp Rack Patch Sheet</h1><p>Generated ' + escapeHtml(timestamp) + ' &middot; Total Amps: <strong>' + totalAmps + '</strong> &middot; Racks: <strong>' + allocatedRacks.length + '</strong></p></div>',
+                '<button class="print-btn" onclick="window.print()">Print / Save as PDF</button>',
+                '</div>',
+                '<div class="meta-bar">' + rackSummaryBadges + '</div>',
+                sourcesBlock,
+                rackSections,
+                '</div>',
+                printScript,
+                '</body>',
+                '</html>'
+            ];
+
+            return parts.join('\n');
+        }
+
+        // Generate CSV text for spreadsheets
+        function generatePatchCSV(allocatedRacks) {
+            const headers = ['Rack', 'Slot', 'Amp Model', 'Source', 'Cabinet', 'Side', 'Mode', 'Ch A', 'Ch B', 'Ch C', 'Ch D'];
+            const lines = [headers.map(csvCell).join(',')];
+
+            allocatedRacks.forEach(function(rack) {
+                rack.amps.forEach(function(amp, idx) {
+                    const row = amp
+                        ? [
+                            rack.name,
+                            'Slot ' + (idx + 1),
+                            rack.ampModel,
+                            amp.sourceName,
+                            amp.cabinet,
+                            amp.side || 'Mono',
+                            amp.modeLabel
+                        ].concat(amp.channels.map(function(ch) { return ch || 'Unused'; }))
+                        : [rack.name, 'Slot ' + (idx + 1), rack.ampModel, 'Spare / Unassigned', '', '', '', '', '', '', ''];
+                    lines.push(row.map(csvCell).join(','));
+                });
+            });
+
+            return lines.join('\n');
+        }
+
+        function downloadFile(content, filename, mimeType) {
+            const blob = new Blob([content], { type: mimeType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        // Build per-channel assignments for a single array side
+        function buildChannelLabelsForSide(src, sideLabel) {
+            const cab = src.cabinet;
+            const qty = src.quantity || 0;
+            const isSL = CABINETS.SL_SERIES.includes(cab);
+            const isStandardTop = CABINETS.STANDARD.includes(cab);
+            const isSub = CABINETS.SUBS.includes(cab);
+            const isPointSource = CABINETS.POINT_SOURCE.includes(cab);
+            const boxWord = isSub ? 'Sub' : 'Box';
+            const prefix = sideLabel ? (sideLabel + ' ') : '';
+            const channels = [];
+
+            if (isSL) {
+                if (src.isAP) {
+                    for (let i = 1; i <= qty; i++) {
+                        channels.push(prefix + boxWord + ' ' + i + ' (Ch 1)');
+                        channels.push(prefix + boxWord + ' ' + i + ' (Ch 2)');
+                    }
+                } else {
+                    for (let i = 1; i <= qty; i++) {
+                        channels.push(prefix + boxWord + ' ' + i);
+                    }
+                }
+            } else if (isStandardTop) {
+                if (src.isAP) {
+                    for (let i = 1; i <= qty; i++) {
+                        channels.push(prefix + boxWord + ' ' + i);
+                    }
+                } else {
