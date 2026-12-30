@@ -113,6 +113,11 @@
             { num: 9, name: 'White', hex: '#f8fafc', text: '#111827' }
         ]);
 
+        const NL8_Y_COLORS = [
+            { num: 1, name: 'Brown', hex: '#92400e', text: '#ffffff' },
+            { num: 2, name: 'Red', hex: '#dc2626', text: '#ffffff' }
+        ];
+
         const CABLE_MODES = [
             { id: 'none', label: 'None' },
             { id: 'nl4', label: 'NL4' },
@@ -327,6 +332,7 @@
                 nl4Count: 0,
                 nl8Count: 0,
                 nl8YCount: 0,
+                nl8YLegs: 0,
                 lkCount: 0,
                 lkLegs: 0,
                 bacCount: 0,
@@ -342,7 +348,7 @@
             let bacIdx = 0;
             let nl4Idx = 0;
             let nl8Idx = 0;
-            let nl8YIdx = 0;
+            let nl8YLegIdx = 0;
 
             rack.amps.forEach(function(ampChannels, ampIdx) {
                 const blocks = buildAmpBlocks(ampChannels);
@@ -400,14 +406,19 @@
                     }
 
                     if (effMode === 'nl8_y') {
-                        nl8YIdx += 1;
+                        const cableNum = Math.floor(nl8YLegIdx / 2) + 1;
+                        const color = NL8_Y_COLORS[nl8YLegIdx % 2];
+                        const prefix = 'NL8-Y' + (nl8YLegIdx >= 2 ? cableNum : '');
                         map[ampIdx + ':' + blk.startSlot] = {
                             type: 'nl8_y',
-                            text: 'NL8-Y #' + nl8YIdx + ' (Dual NL4)',
-                            shortText: 'NL8-Y #' + nl8YIdx,
-                            color: null,
+                            cableNum: cableNum,
+                            leg: color.num,
+                            text: prefix + ' NL4-' + color.num + ' · ' + color.name,
+                            shortText: prefix + ' NL4-' + color.num + ' (' + color.name + ')',
+                            color: color,
                             isOverride: hasOverride
                         };
+                        nl8YLegIdx += 1;
                         return;
                     }
 
@@ -454,7 +465,8 @@
             summary.bacLegs = bacIdx;
             summary.bacCount = Math.ceil(bacIdx / 9);
             summary.nl8Count = nl8Idx;
-            summary.nl8YCount = nl8YIdx;
+            summary.nl8YLegs = nl8YLegIdx;
+            summary.nl8YCount = Math.ceil(nl8YLegIdx / 2);
             summary.nl4Count = nl4Idx;
 
             return { map: map, summary: summary };
@@ -466,7 +478,7 @@
             if (summary.lkCount > 0) parts.push(summary.lkCount + '× LK (' + summary.lkLegs + ' legs)');
             if (summary.bacCount > 0) parts.push(summary.bacCount + '× BAC (' + summary.bacLegs + ' legs)');
             if (summary.nl8Count > 0) parts.push(summary.nl8Count + '× NL8');
-            if (summary.nl8YCount > 0) parts.push(summary.nl8YCount + '× NL8-Y');
+            if (summary.nl8YCount > 0) parts.push(summary.nl8YCount + '× NL8-Y (' + summary.nl8YLegs + ' leg' + (summary.nl8YLegs === 1 ? '' : 's') + ')');
             if (summary.nl4Count > 0) parts.push(summary.nl4Count + '× NL4');
             return parts.join(' · ');
         }
@@ -1057,7 +1069,7 @@
                         const pairTag = blk.isPair ? ' <span class="pair-badge">2-ch</span>' : '';
                         const cable = cInfo.map[idx + ':' + blk.startSlot];
                         const cableTag = cable
-                            ? ('<div class="cable-pill' + (cable.type === 'nl8_y' ? ' cable-nl8y' : '') + '" style="' + (cable.color ? ('background:' + cable.color.hex + ';color:' + cable.color.text + ';border-color:rgba(0,0,0,0.2)') : '') + '">' + escapeHtml(cable.text) + '</div>')
+                            ? ('<div class="cable-pill" style="' + (cable.color ? ('background:' + cable.color.hex + ';color:' + cable.color.text + ';border-color:rgba(0,0,0,0.2)') : '') + '">' + escapeHtml(cable.text) + '</div>')
                             : '';
                         return '<div class="ch-card' + spanClass + colorClass + '"><div class="ch-hdr"><span class="ch-dot"></span>' + escapeHtml(blk.header) + pairTag + '</div><div class="ch-src">' + escapeHtml(blk.data.sourceName) + ' &middot; ' + escapeHtml(blk.data.cabinet) + '</div><div class="ch-box">' + escapeHtml(blk.data.label) + '</div>' + cableTag + '</div>';
                     }).join('');
@@ -1125,7 +1137,6 @@
                 '.ch-src{font-size:9.5px;font-weight:700;margin-bottom:1px;line-height:1.15}',
                 '.ch-box{font-size:11.5px;font-weight:700;color:#0f172a;line-height:1.2}',
                 '.cable-pill{display:inline-block;margin-top:3px;padding:1px 5px;border-radius:3px;font-size:9px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#e2e8f0;color:#0f172a;border:1px solid #cbd5e1}',
-                '.cable-nl8y{background:#cffafe;color:#155e75;border-color:#22d3ee}',
                 '.ch-unused{background:#f1f5f9;border-color:#cbd5e1;border-style:dashed;opacity:0.5}.ch-unused .ch-hdr{color:#64748b}.ch-unused-txt{font-size:10.5px;font-style:italic;color:#64748b}',
                 '.ch-A{background:#f0f9ff;border-color:#38bdf8}.ch-A .ch-hdr,.ch-A .ch-src{color:#0369a1}.ch-A .ch-dot{background:#0284c7}',
                 '.ch-B{background:#ecfdf5;border-color:#34d399}.ch-B .ch-hdr,.ch-B .ch-src{color:#047857}.ch-B .ch-dot{background:#059669}',
@@ -2483,6 +2494,21 @@
                                             </span>
                                         </div>
                                     )}
+
+                                    {(selectedCableMode === 'nl8_y' || selectedCablingInfo.summary.nl8YCount > 0) && (
+                                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mr-1">NL8-Y:</span>
+                                            {NL8_Y_COLORS.map(c => (
+                                                <span
+                                                    key={'nl8y-' + c.num}
+                                                    className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border border-black/30"
+                                                    style={{ backgroundColor: c.hex, color: c.text }}
+                                                >
+                                                    NL4 {c.num} · {c.name}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
                                 </div>
 
                                 <div className="p-6 overflow-y-auto visualizer-scroll space-y-4">
@@ -2557,7 +2583,7 @@
                                                                         <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
                                                                             {cable && (
                                                                                 <div
-                                                                                    className={'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-mono font-bold border ' + (cable.color ? 'border-black/30 shadow-sm' : (cable.type === 'nl8_y' ? 'bg-cyan-950/90 text-cyan-200 border-cyan-500/60' : 'bg-gray-900/80 text-gray-200 border-gray-600'))}
+                                                                                    className={'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-mono font-bold border ' + (cable.color ? 'border-black/30 shadow-sm' : 'bg-gray-900/80 text-gray-200 border-gray-600')}
                                                                                     style={cable.color ? { backgroundColor: cable.color.hex, color: cable.color.text } : undefined}
                                                                                 >
                                                                                     {cable.text}
