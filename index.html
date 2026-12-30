@@ -398,11 +398,18 @@
             const units = [];
 
             if (isSL) {
-                for (let i = 1; i <= qty; i++) {
-                    if (src.isAP) {
+                if (src.isAP) {
+                    for (let i = 1; i <= qty; i++) {
                         units.push({ size: 2, label: prefix + boxWord + ' ' + i });
-                    } else {
-                        units.push({ size: 1, label: prefix + boxWord + ' ' + i });
+                    }
+                } else {
+                    for (let i = 1; i <= qty; i += 2) {
+                        units.push({
+                            size: 2,
+                            label: i + 1 <= qty
+                                ? (prefix + boxWord + ' ' + i + ' & ' + (i + 1))
+                                : (prefix + boxWord + ' ' + i)
+                        });
                     }
                 }
             } else if (isStandardTop) {
@@ -513,8 +520,8 @@
                 let calcText = '';
 
                 if (isSL) {
-                    channelsPerSide = src.isAP ? qty * 2 : qty;
-                    calcText = src.isAP ? '2 ch / box (AP)' : '1 ch / box (Std)';
+                    channelsPerSide = src.isAP ? qty * 2 : Math.ceil(qty / 2) * 2;
+                    calcText = src.isAP ? '2 ch / box (AP)' : '2 ch / pair (Std)';
                 } else if (isStandardTop) {
                     channelsPerSide = src.isAP ? qty : Math.ceil(qty / 2);
                     calcText = src.isAP ? '1 ch / box (AP)' : '0.5 ch / box (Std)';
@@ -618,7 +625,6 @@
                 // Place paired 2-channel active boxes aligned on A/B (0,1) or C/D (2,3); single channels fill any open slot
                 const placeUnit = (unit, tierOrder) => {
                     if (unit.size === 2) {
-                        // Pass 1: partially used compatible amp with A/B or C/D pair free
                         for (let t = 0; t < tierOrder.length; t++) {
                             for (let r = 0; r < racks.length; r++) {
                                 if (racks[r].tier !== tierOrder[t]) continue;
@@ -636,7 +642,6 @@
                                 }
                             }
                         }
-                        // Pass 2: empty compatible amp
                         for (let t = 0; t < tierOrder.length; t++) {
                             for (let r = 0; r < racks.length; r++) {
                                 if (racks[r].tier !== tierOrder[t]) continue;
@@ -651,7 +656,6 @@
                         return false;
                     }
 
-                    // Single-channel unit
                     for (let t = 0; t < tierOrder.length; t++) {
                         for (let r = 0; r < racks.length; r++) {
                             if (racks[r].tier !== tierOrder[t]) continue;
