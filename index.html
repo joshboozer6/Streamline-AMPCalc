@@ -231,9 +231,20 @@
 
             const sourceSummaryRows = sources.filter(function(s) { return (s.quantity || 0) > 0; }).map(function(s) {
                 const isLineArray = CABINETS.SL_SERIES.includes(s.cabinet) || CABINETS.STANDARD.includes(s.cabinet);
+                const isSub = CABINETS.SUBS.includes(s.cabinet);
                 const isPoint = CABINETS.POINT_SOURCE.includes(s.cabinet);
-                const mode = isLineArray ? ((s.isStereo ? 'Stereo' : 'Mono') + ' / ' + (s.isAP ? 'AP' : 'Standard')) : (isPoint ? (s.isLinked ? 'Linked' : 'Unlinked') : 'Subwoofer');
-                const qtyLabel = (isLineArray && s.isStereo) ? (s.quantity + ' / side (' + (s.quantity * 2) + ' total)') : String(s.quantity);
+                const isStereoActive = (isLineArray || (isSub && s.isFlown)) && s.isStereo;
+
+                let mode = 'Subwoofer';
+                if (isLineArray) {
+                    mode = (s.isStereo ? 'Stereo' : 'Mono') + ' / ' + (s.isAP ? 'AP' : 'Standard');
+                } else if (isSub && s.isFlown) {
+                    mode = 'Flown / ' + (s.isStereo ? 'Stereo' : 'Mono');
+                } else if (isPoint) {
+                    mode = s.isLinked ? 'Linked' : 'Unlinked';
+                }
+
+                const qtyLabel = isStereoActive ? (s.quantity + ' / side (' + (s.quantity * 2) + ' total)') : String(s.quantity);
                 return '<tr><td><strong>' + escapeHtml(s.name || 'Unnamed Source') + '</strong></td><td>' + escapeHtml(s.cabinet) + '</td><td>' + escapeHtml(qtyLabel) + '</td><td>' + escapeHtml(mode) + '</td></tr>';
             }).join('');
 
@@ -455,10 +466,16 @@
 
             const isSL = CABINETS.SL_SERIES.includes(cab);
             const isStandardTop = CABINETS.STANDARD.includes(cab);
+            const isSub = CABINETS.SUBS.includes(cab);
             const isLineArray = isSL || isStandardTop;
+            const supportsStereo = isLineArray || (isSub && src.isFlown);
             const tier = (cab === 'SL-SUB' || cab === 'M2') ? 'd90_only' : (isSL ? 'sl_top' : 'standard');
-            const modeLabel = isLineArray ? (src.isAP ? 'AP' : 'Standard') : (CABINETS.POINT_SOURCE.includes(cab) ? (src.isLinked ? 'Linked' : 'Unlinked') : 'Sub');
-            const sides = (isLineArray && src.isStereo) ? ['L', 'R'] : [null];
+            const modeLabel = isLineArray
+                ? (src.isAP ? 'AP' : 'Standard')
+                : (CABINETS.POINT_SOURCE.includes(cab)
+                    ? (src.isLinked ? 'Linked' : 'Unlinked')
+                    : (src.isFlown ? 'Flown' : 'Sub'));
+            const sides = (supportsStereo && src.isStereo) ? ['L', 'R'] : [null];
             const demands = [];
 
             sides.forEach(function(side) {
@@ -483,9 +500,9 @@
 
         function App() {
             const [sources, setSources] = useState([
-                { id: 1, name: 'Main L/R', cabinet: 'XSL8', quantity: 8, isAP: true, isLinked: false, isStereo: true },
-                { id: 2, name: 'Subs', cabinet: 'SL-SUB', quantity: 4, isAP: false, isLinked: false, isStereo: false },
-                { id: 3, name: 'Front Fills', cabinet: 'Y10P', quantity: 4, isAP: false, isLinked: false, isStereo: false }
+                { id: 1, name: 'Main L/R', cabinet: 'XSL8', quantity: 8, isAP: true, isLinked: false, isStereo: true, isFlown: false },
+                { id: 2, name: 'Subs', cabinet: 'SL-SUB', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false },
+                { id: 3, name: 'Front Fills', cabinet: 'Y10P', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false }
             ]);
             const [selectedRackId, setSelectedRackId] = useState(null);
 
@@ -496,7 +513,7 @@
             }, []);
 
             const addSource = () => {
-                setSources([...sources, { id: Date.now(), name: 'Source ' + (sources.length + 1), cabinet: 'V8', quantity: 4, isAP: false, isLinked: false, isStereo: false }]);
+                setSources([...sources, { id: Date.now(), name: 'Source ' + (sources.length + 1), cabinet: 'V8', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false }]);
             };
 
             const updateSource = (id, field, value) => {
@@ -515,6 +532,7 @@
                 const isSub = CABINETS.SUBS.includes(cab);
                 const isPointSource = CABINETS.POINT_SOURCE.includes(cab);
                 const isLineArray = isSL || isStandardTop;
+                const supportsStereo = isLineArray || (isSub && src.isFlown);
 
                 let channelsPerSide = 0;
                 let calcText = '';
@@ -528,6 +546,7 @@
                 } else if (isSub) {
                     channelsPerSide = cab === 'SL-SUB' ? qty * 2 : qty;
                     calcText = cab === 'SL-SUB' ? '2 ch / sub' : '1 ch / sub';
+                    if (src.isFlown) calcText += ' (Flown)';
                 } else if (isPointSource) {
                     if (cab === 'M2') {
                         channelsPerSide = src.isLinked ? qty : qty * 2;
@@ -538,7 +557,7 @@
                     }
                 }
 
-                const stereoMultiplier = (isLineArray && src.isStereo) ? 2 : 1;
+                const stereoMultiplier = (supportsStereo && src.isStereo) ? 2 : 1;
                 if (stereoMultiplier === 2) calcText += ' × 2 (Stereo)';
                 const totalChannels = channelsPerSide * stereoMultiplier;
 
@@ -549,7 +568,8 @@
                     isLineArray,
                     isSL,
                     isSub,
-                    isPointSource
+                    isPointSource,
+                    supportsStereo
                 };
             };
 
@@ -721,7 +741,8 @@
                     <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
                         {sources.map((source) => {
                             const req = getSourceRequirements(source);
-                            const numArrays = (req.isLineArray && source.isStereo) ? 2 : 1;
+                            const numArrays = (req.supportsStereo && source.isStereo) ? 2 : 1;
+                            const showFlybar = req.isLineArray || (req.isSub && source.isFlown);
                             const cabClass = req.isSub ? 'sub' : (req.isPointSource ? 'point-source' : (req.isSL ? 'sl-series' : 'line-array'));
                             return (
                                 <div key={source.id} className="bg-gray-800 rounded-xl border border-gray-700 shadow-xl overflow-hidden flex flex-col md:flex-row">
@@ -767,6 +788,27 @@
                                                 </div>
                                             )}
 
+                                            {req.isSub && (
+                                                <div className="flex flex-col gap-2 mt-2">
+                                                    <label className="flex items-center gap-3 cursor-pointer bg-gray-900/50 p-3 rounded-lg border border-gray-700 hover:border-gray-600">
+                                                        <div className="relative flex items-center">
+                                                            <input type="checkbox" checked={source.isFlown} onChange={(e) => updateSource(source.id, 'isFlown', e.target.checked)} className="sr-only peer" />
+                                                            <div className="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-500"></div>
+                                                        </div>
+                                                        <span className="text-sm font-medium text-gray-300 select-none">Flown</span>
+                                                    </label>
+                                                    {source.isFlown && (
+                                                        <label className="flex items-center gap-3 cursor-pointer bg-gray-900/50 p-3 rounded-lg border border-gray-700 hover:border-gray-600">
+                                                            <div className="relative flex items-center">
+                                                                <input type="checkbox" checked={source.isStereo} onChange={(e) => updateSource(source.id, 'isStereo', e.target.checked)} className="sr-only peer" />
+                                                                <div className="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-500"></div>
+                                                            </div>
+                                                            <span className="text-sm font-medium text-gray-300 select-none">Stereo Pair (x2 arrays)</span>
+                                                        </label>
+                                                    )}
+                                                </div>
+                                            )}
+
                                             {req.isPointSource && (
                                                 <label className="flex items-center gap-3 cursor-pointer mt-2 bg-gray-900/50 p-3 rounded-lg border border-gray-700 hover:border-gray-600">
                                                     <div className="relative flex items-center">
@@ -793,7 +835,7 @@
                                         <div className="w-full flex-1 flex justify-center gap-6 pb-4 max-h-[350px]">
                                             {source.quantity > 0 ? Array.from({ length: numArrays }).map((_, arrIdx) => (
                                                 <div key={arrIdx} className="flex flex-col items-center flex-shrink-0">
-                                                    {req.isLineArray && <div className="flybar"></div>}
+                                                    {showFlybar && <div className="flybar"></div>}
                                                     {Array.from({ length: Math.min(source.quantity, 40) }).map((_, idx) => (
                                                         <div key={idx} className={'cabinet ' + cabClass}><div className="cabinet-grille"></div></div>
                                                     ))}
