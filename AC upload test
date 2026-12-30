@@ -1,0 +1,1878 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>d&b audiotechnik Amp Calculator</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- sql.js (SQLite WebAssembly) for reading native ArrayCalc .dbpr files -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/sql-wasm.js"></script>
+
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        gray: {
+                            900: '#111827',
+                            800: '#1f2937',
+                            700: '#374151',
+                            600: '#4b5563',
+                            500: '#6b7280'
+                        },
+                        brand: {
+                            400: '#38bdf8',
+                            500: '#0ea5e9',
+                            600: '#0284c7',
+                            900: '#0c4a6e'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    
+    <style>
+        body {
+            background-color: #111827;
+            color: #f3f4f6;
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
+        }
+        .visualizer-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+        .visualizer-scroll::-webkit-scrollbar-track { background: rgba(0,0,0,0.2); border-radius: 4px; }
+        .visualizer-scroll::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
+        .visualizer-scroll::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+        .flybar {
+            width: 80px; height: 12px; background: #4b5563; border-radius: 2px 2px 0 0;
+            margin: 0 auto 4px; position: relative; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.5);
+            display: flex; justify-content: space-between; padding: 0 10px; align-items: center;
+        }
+        .flybar::after, .flybar::before {
+            content: ''; display: block; width: 4px; height: 4px; background: #111; border-radius: 50%;
+        }
+        .cabinet {
+            background: linear-gradient(90deg, #1f2937 0%, #374151 50%, #1f2937 100%);
+            border: 1px solid #111827; margin: 0 auto 2px;
+            box-shadow: inset 0 1px 0 rgba(255,255,255,0.1);
+            position: relative; display: flex; align-items: center; justify-content: center;
+        }
+        .cabinet-grille {
+            position: absolute; inset: 2px 4px;
+            background: repeating-linear-gradient(45deg, rgba(17,24,39,0.5), rgba(17,24,39,0.5) 2px, transparent 2px, transparent 4px);
+        }
+        .cabinet.line-array { width: 70px; height: 18px; clip-path: polygon(2% 0, 98% 0, 100% 100%, 0 100%); }
+        .cabinet.sl-series { width: 78px; height: 20px; clip-path: polygon(2% 0, 98% 0, 100% 100%, 0 100%); }
+        .cabinet.sub { width: 86px; height: 42px; margin-bottom: 4px; border-radius: 2px; }
+        .cabinet.point-source { width: 40px; height: 46px; margin-bottom: 6px; border-radius: 2px; }
+    </style>
+</head>
+<body class="antialiased min-h-screen pb-56">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect, useRef } = React;
+
+        const CABINETS = {
+            SL_SERIES: ['KSL8', 'KSL12', 'XSL8', 'XSL12', 'GSL8', 'GSL12'],
+            STANDARD: ['V8', 'V12', 'Y8', 'Y12'],
+            SUBS: ['SL-SUB', 'V-SUB', 'B2-SUB'],
+            POINT_SOURCE: ['T10', 'V10P', 'Y10P', 'M4', 'M2']
+        };
+
+        const ALL_KNOWN_CABINETS = CABINETS.SL_SERIES
+            .concat(CABINETS.STANDARD)
+            .concat(CABINETS.SUBS)
+            .concat(CABINETS.POINT_SOURCE);
+
+        const INVENTORY = {
+            d40_6: {
+                capacity: 6,
+                available: 4,
+                name: '6-High D40 Rack',
+                ampModel: 'D40',
+                tier: 'd40',
+                ampIds: [
+                    ['40.01', '40.02', '40.03', '40.04', '40.05', '40.06'],
+                    ['40.07', '40.08', '40.09', '40.10', '40.11', '40.12'],
+                    ['40.13', '40.14', '40.15', '40.16', '40.17', '40.18'],
+                    ['40.19', '40.20', '40.21', '40.22', '40.23', '40.24']
+                ]
+            },
+            d90_3: {
+                capacity: 3,
+                available: 2,
+                name: '3-High D90 Rack',
+                ampModel: 'D90',
+                tier: 'd90',
+                ampIds: [
+                    ['90.01', '90.02', '90.03'],
+                    ['90.04', '90.05', '90.06']
+                ]
+            },
+            d20_3: {
+                capacity: 3,
+                available: 1,
+                name: '3-High D20 Rack',
+                ampModel: 'D20',
+                tier: 'd20',
+                ampIds: [
+                    ['20.01', '20.02', '20.03']
+                ]
+            },
+            d20_1: {
+                capacity: 1,
+                available: 3,
+                name: 'Single D20',
+                ampModel: 'D20',
+                tier: 'd20',
+                ampIds: [
+                    ['20.04'],
+                    ['20.05'],
+                    ['20.06']
+                ]
+            }
+        };
+
+        const CHANNEL_LABELS = ['A', 'B', 'C', 'D'];
+        const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+        const SQL_WASM_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/';
+
+        const CHANNEL_STYLES = {
+            'A': { card: 'bg-sky-950/50 border-sky-500/60', header: 'text-sky-300', src: 'text-sky-200/90', dot: 'bg-sky-400' },
+            'B': { card: 'bg-emerald-950/50 border-emerald-500/60', header: 'text-emerald-300', src: 'text-emerald-200/90', dot: 'bg-emerald-400' },
+            'C': { card: 'bg-amber-950/50 border-amber-500/60', header: 'text-amber-300', src: 'text-amber-200/90', dot: 'bg-amber-400' },
+            'D': { card: 'bg-violet-950/50 border-violet-500/60', header: 'text-violet-300', src: 'text-violet-200/90', dot: 'bg-violet-400' },
+            'A/B': { card: 'bg-gradient-to-r from-sky-950/60 to-emerald-950/60 border-teal-400/70', header: 'text-teal-200', src: 'text-sky-200/90', dot: 'bg-gradient-to-r from-sky-400 to-emerald-400' },
+            'C/D': { card: 'bg-gradient-to-r from-amber-950/60 to-violet-950/60 border-fuchsia-400/70', header: 'text-fuchsia-200', src: 'text-amber-200/90', dot: 'bg-gradient-to-r from-amber-400 to-violet-400' }
+        };
+
+        const TrashIcon = () => (
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path></svg>
+        );
+        const PlusIcon = () => (
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        );
+        const UploadIcon = () => (
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+        );
+        const CloseIcon = () => (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        );
+        const DownloadIcon = () => (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        );
+        const PrinterIcon = () => (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+        );
+        const SparkleIcon = () => (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.4l-1.9-5.8L4 10.7l6.1-1.9L12 3z"></path></svg>
+        );
+        const ResetIcon = () => (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><polyline points="3 3 3 8 8 8"></polyline></svg>
+        );
+
+        let sqlInstancePromise = null;
+        function getSqlInstance() {
+            if (typeof window.initSqlJs !== 'function') {
+                return Promise.reject(new Error('SQLite reader (sql.js) failed to load from CDN. Check your internet connection.'));
+            }
+            if (!sqlInstancePromise) {
+                sqlInstancePromise = window.initSqlJs({
+                    locateFile: function(file) { return SQL_WASM_CDN + file; }
+                });
+            }
+            return sqlInstancePromise;
+        }
+
+        function queryRows(db, sql) {
+            try {
+                const res = db.exec(sql);
+                if (!res || res.length === 0) return [];
+                const cols = res[0].columns;
+                return res[0].values.map(function(row) {
+                    const obj = {};
+                    for (let i = 0; i < cols.length; i++) obj[cols[i]] = row[i];
+                    return obj;
+                });
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function padTwo(n) {
+            const num = parseInt(n, 10);
+            if (isNaN(num)) return '00';
+            return num < 10 ? ('0' + num) : String(num);
+        }
+
+        function normalizeCabinetFromText(raw) {
+            const s = String(raw || '');
+            for (let i = 0; i < ALL_KNOWN_CABINETS.length; i++) {
+                const cab = ALL_KNOWN_CABINETS[i];
+                if (s.toUpperCase().indexOf(cab.toUpperCase()) !== -1) return cab;
+            }
+            if (/\bXSL\b/i.test(s)) return 'XSL8';
+            if (/\bKSL\b/i.test(s)) return 'KSL8';
+            if (/\bGSL\b/i.test(s)) return 'GSL8';
+            if (/\bV-SERIES\b/i.test(s)) return 'V8';
+            if (/\bY-SERIES\b/i.test(s)) return 'Y8';
+            return 'V8';
+        }
+
+        function tierFromModel(model) {
+            const m = String(model || '').toUpperCase();
+            if (m.indexOf('D90') !== -1 || m.indexOf('D80') !== -1) return 'd90';
+            if (m.indexOf('D40') !== -1) return 'd40';
+            return 'd20';
+        }
+
+        // Parse native ArrayCalc .dbpr (SQLite 3) file
+        async function parseArrayCalcDBPR(arrayBuffer) {
+            const SQL = await getSqlInstance();
+            const db = new SQL.Database(new Uint8Array(arrayBuffer));
+
+            try {
+                const devices = queryRows(db, 'SELECT DeviceId, Model, RemoteIdSubnet, RemoteIdDevice, Name FROM Devices');
+                const ampDevices = devices.filter(function(d) {
+                    const m = String(d.Model || '').toUpperCase();
+                    return m.indexOf('D40') !== -1 || m.indexOf('D90') !== -1 || m.indexOf('D80') !== -1 || m.indexOf('D20') !== -1 || m.indexOf('D12') !== -1 || m.indexOf('10D') !== -1 || m.indexOf('30D') !== -1 || m.indexOf('40D') !== -1;
+                });
+
+                const racksRows = queryRows(db, 'SELECT DeviceId, Name FROM Racks');
+                const rackConfigRows = queryRows(db, 'SELECT DeviceId, RackId, OrderIndex, PositionIndex FROM RackConfigurations');
+                const ampChRows = queryRows(db, 'SELECT DeviceId, AmplifierChannel, Name FROM AmplifierChannels');
+                const sgRows = queryRows(db, 'SELECT SourceGroupId, Name, ArrayProcessingEnable, Symmetric, Mounting FROM SourceGroups ORDER BY OrderIndex ASC');
+                const sgAddRows = queryRows(db, 'SELECT SourceGroupId, System, BoxType FROM SourceGroupsAdditionalData');
+                const cabRows = queryRows(db, 'SELECT CabinetId, DeviceId, AmplifierChannel, SourceGroupId, PositionIndex, OrderIndex FROM Cabinets');
+                const cabAddRows = queryRows(db, 'SELECT CabinetId, Name, CabinetsPerPosition FROM CabinetsAdditionalData');
+
+                const sgMap = {};
+                sgRows.forEach(function(sg) {
+                    sgMap[sg.SourceGroupId] = {
+                        id: sg.SourceGroupId,
+                        name: sg.Name || ('Source ' + sg.SourceGroupId),
+                        isAP: Boolean(sg.ArrayProcessingEnable),
+                        isStereo: Boolean(sg.Symmetric),
+                        mounting: sg.Mounting,
+                        system: '',
+                        boxType: '',
+                        cabinetCount: 0,
+                        cabNames: []
+                    };
+                });
+
+                sgAddRows.forEach(function(ad) {
+                    if (sgMap[ad.SourceGroupId]) {
+                        sgMap[ad.SourceGroupId].system = ad.System || '';
+                        sgMap[ad.SourceGroupId].boxType = ad.BoxType || '';
+                    }
+                });
+
+                const cabAddMap = {};
+                cabAddRows.forEach(function(ca) { cabAddMap[ca.CabinetId] = ca; });
+
+                const ampChNameMap = {};
+                ampChRows.forEach(function(ac) {
+                    ampChNameMap[ac.DeviceId + ':' + ac.AmplifierChannel] = ac.Name || '';
+                });
+
+                const cabsByAmpCh = {};
+                cabRows.forEach(function(cab) {
+                    const sg = sgMap[cab.SourceGroupId];
+                    const ca = cabAddMap[cab.CabinetId] || {};
+                    if (sg) {
+                        sg.cabinetCount += 1;
+                        if (ca.Name) sg.cabNames.push(ca.Name);
+                    }
+                    if (cab.DeviceId !== null && cab.DeviceId !== undefined && cab.AmplifierChannel !== null && cab.AmplifierChannel !== undefined) {
+                        const key = cab.DeviceId + ':' + cab.AmplifierChannel;
+                        if (!cabsByAmpCh[key]) cabsByAmpCh[key] = [];
+                        cabsByAmpCh[key].push({
+                            cabId: cab.CabinetId,
+                            sgId: cab.SourceGroupId,
+                            sgName: sg ? sg.name : '',
+                            cabName: ca.Name || '',
+                            system: sg ? sg.system : '',
+                            boxType: sg ? sg.boxType : '',
+                            isAP: sg ? sg.isAP : false,
+                            isStereo: sg ? sg.isStereo : false
+                        });
+                    }
+                });
+
+                // Build source cards from SourceGroups that have cabinets
+                const builtSources = [];
+                sgRows.forEach(function(sgRow) {
+                    const sg = sgMap[sgRow.SourceGroupId];
+                    if (!sg || sg.cabinetCount === 0) return;
+                    const nameLower = sg.name.toLowerCase();
+                    if (nameLower.indexOf('unused') !== -1) return;
+
+                    const cabHint = (sg.boxType || '') + ' ' + (sg.system || '') + ' ' + (sg.cabNames[0] || '') + ' ' + sg.name;
+                    const cabinet = normalizeCabinetFromText(cabHint);
+                    const isSL = CABINETS.SL_SERIES.includes(cabinet);
+                    const isSub = CABINETS.SUBS.includes(cabinet);
+                    const isStereo = sg.isStereo || /\bL\s*\/\s*R\b/i.test(sg.name);
+                    const isFlown = isSub && /array|flown|hang/i.test(sg.name);
+                    const perSideQty = isStereo ? Math.ceil(sg.cabinetCount / 2) : sg.cabinetCount;
+
+                    builtSources.push({
+                        id: sg.id,
+                        name: sg.name,
+                        cabinet: cabinet,
+                        quantity: perSideQty,
+                        isAP: isSL ? sg.isAP : sg.isAP,
+                        isLinked: false,
+                        isStereo: isStereo,
+                        isFlown: isFlown
+                    });
+                });
+
+                // Build device lookup with exact RemoteIdSubnet.RemoteIdDevice IDs
+                const devMap = {};
+                ampDevices.forEach(function(d) {
+                    const sub = (d.RemoteIdSubnet === null || d.RemoteIdSubnet === undefined) ? 0 : d.RemoteIdSubnet;
+                    const rem = (d.RemoteIdDevice === null || d.RemoteIdDevice === undefined) ? 0 : d.RemoteIdDevice;
+                    const ampId = sub + '.' + padTwo(rem);
+                    devMap[d.DeviceId] = {
+                        deviceId: d.DeviceId,
+                        ampId: ampId,
+                        model: d.Model || 'D40',
+                        name: d.Name || d.Model || 'Amp',
+                        sortNum: (sub * 1000) + rem
+                    };
+                });
+
+                // Build channel patch array [Ch A, Ch B, Ch C, Ch D] for a device
+                function buildDeviceChannels(dev) {
+                    const slots = [null, null, null, null];
+                    for (let chIdx = 0; chIdx < 4; chIdx++) {
+                        // ArrayCalc AmplifierChannel can be 0-based (0..3) or 1-based (1..4)
+                        const chName = ampChNameMap[dev.deviceId + ':' + chIdx] || ampChNameMap[dev.deviceId + ':' + (chIdx + 1)] || '';
+                        const linkedCabs = cabsByAmpCh[dev.deviceId + ':' + chIdx] || cabsByAmpCh[dev.deviceId + ':' + (chIdx + 1)] || [];
+                        if (!chName && linkedCabs.length === 0) continue;
+
+                        const firstCab = linkedCabs[0] || null;
+                        const sourceName = firstCab && firstCab.sgName ? firstCab.sgName : (chName || dev.name);
+                        const cabHint = (firstCab ? (firstCab.boxType + ' ' + firstCab.system + ' ' + firstCab.cabName) : '') + ' ' + chName + ' ' + sourceName;
+                        const cabinet = normalizeCabinetFromText(cabHint);
+                        const label = chName || (firstCab && firstCab.cabName) || ('Ch ' + CHANNEL_LABELS[chIdx]);
+                        const isPairedBox = CABINETS.SL_SERIES.includes(cabinet) || cabinet === 'SL-SUB';
+
+                        slots[chIdx] = {
+                            sourceId: firstCab ? firstCab.sgId : ('dev-' + dev.deviceId),
+                            sourceName: sourceName,
+                            cabinet: cabinet,
+                            side: /\bR\b|right|\d+R/i.test(label) ? 'Right' : (/\bL\b|left|\d+L/i.test(label) ? 'Left' : null),
+                            tier: tierFromModel(dev.model),
+                            modeLabel: firstCab && firstCab.isAP ? 'AP' : 'ArrayCalc',
+                            label: label,
+                            size: isPairedBox ? 2 : 1,
+                            pairKey: null
+                        };
+                    }
+
+                    // Combine adjacent identical active pairs (A/B or C/D) visually
+                    [0, 2].forEach(function(start) {
+                        const a = slots[start];
+                        const b = slots[start + 1];
+                        if (a && b && (a.cabinet === b.cabinet) && (CABINETS.SL_SERIES.includes(a.cabinet) || a.cabinet === 'SL-SUB')) {
+                            if (a.label === b.label || (!b.label && a.label)) {
+                                const pk = 'dbpr-' + dev.deviceId + '-' + start;
+                                a.pairKey = pk;
+                                a.size = 2;
+                                b.pairKey = pk;
+                                b.size = 2;
+                            }
+                        } else if (a && !b && (CABINETS.SL_SERIES.includes(a.cabinet) || a.cabinet === 'SL-SUB')) {
+                            const pk = 'dbpr-' + dev.deviceId + '-' + start;
+                            a.pairKey = pk;
+                            a.size = 2;
+                            slots[start + 1] = a;
+                        }
+                    });
+
+                    return slots;
+                }
+
+                // Group devices into their ArrayCalc racks (or unassigned rack)
+                const rackNameMap = {};
+                racksRows.forEach(function(r) { rackNameMap[r.DeviceId] = r.Name || ('Rack ' + r.DeviceId); });
+
+                const devicesByRack = {};
+                const assignedDevIds = {};
+                rackConfigRows.forEach(function(rc) {
+                    if (!devMap[rc.DeviceId]) return;
+                    const rKey = 'rack-' + rc.RackId;
+                    if (!devicesByRack[rKey]) {
+                        devicesByRack[rKey] = {
+                            id: rKey,
+                            name: rackNameMap[rc.RackId] || ('Rack ' + rc.RackId),
+                            devices: []
+                        };
+                    }
+                    devicesByRack[rKey].devices.push({
+                        dev: devMap[rc.DeviceId],
+                        order: (rc.OrderIndex !== null && rc.OrderIndex !== undefined) ? rc.OrderIndex : (rc.PositionIndex || 0)
+                    });
+                    assignedDevIds[rc.DeviceId] = true;
+                });
+
+                const builtRacks = [];
+                Object.keys(devicesByRack).forEach(function(rKey) {
+                    const group = devicesByRack[rKey];
+                    group.devices.sort(function(a, b) { return a.order - b.order; });
+                    const devs = group.devices.map(function(x) { return x.dev; });
+                    const ids = devs.map(function(d) { return d.ampId; });
+                    const models = devs.map(function(d) { return d.model; });
+                    const uniqueModels = models.filter(function(v, i, arr) { return arr.indexOf(v) === i; });
+                    builtRacks.push({
+                        id: rKey,
+                        type: 'dbpr',
+                        name: group.name,
+                        shortName: group.name,
+                        idRange: formatIdRange(ids),
+                        ampModel: uniqueModels.join('/') || 'Amp',
+                        tier: tierFromModel(devs[0] ? devs[0].model : 'D40'),
+                        capacity: devs.length,
+                        ampIds: ids,
+                        amps: devs.map(buildDeviceChannels)
+                    });
+                });
+
+                // Group any remaining unassigned amps by model
+                const unassignedByModel = {};
+                ampDevices.forEach(function(d) {
+                    if (assignedDevIds[d.DeviceId]) return;
+                    const dev = devMap[d.DeviceId];
+                    const m = dev.model || 'Amp';
+                    if (!unassignedByModel[m]) unassignedByModel[m] = [];
+                    unassignedByModel[m].push(dev);
+                });
+
+                Object.keys(unassignedByModel).sort().forEach(function(model) {
+                    const devs = unassignedByModel[model].sort(function(a, b) { return a.sortNum - b.sortNum; });
+                    const ids = devs.map(function(d) { return d.ampId; });
+                    builtRacks.push({
+                        id: 'dbpr-model-' + model,
+                        type: 'dbpr',
+                        name: model + ' Amps (Unracked)',
+                        shortName: model + ' Amps',
+                        idRange: formatIdRange(ids),
+                        ampModel: model,
+                        tier: tierFromModel(model),
+                        capacity: devs.length,
+                        ampIds: ids,
+                        amps: devs.map(buildDeviceChannels)
+                    });
+                });
+
+                if (builtSources.length === 0 && builtRacks.length === 0) {
+                    throw new Error('Opened SQLite file, but no d&b sources or amplifiers were found.');
+                }
+
+                return {
+                    sources: builtSources,
+                    racks: builtRacks,
+                    ampCount: ampDevices.length,
+                    rackCount: builtRacks.length
+                };
+            } finally {
+                db.close();
+            }
+        }
+
+        // Parse ArrayCalc semicolon-delimited Parts List CSV
+        function parseArrayCalcPartsCSV(text) {
+            const rawLines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(function(l) { return l.trim().length > 0; });
+            if (rawLines.length < 2) throw new Error('CSV file looks empty or unreadable.');
+
+            const header = rawLines[0];
+            const delimiter = header.indexOf(';') !== -1 ? ';' : ',';
+            const sections = {};
+            const sectionOrder = [];
+            let currentOrigin = null;
+            const devices = [];
+            const skippedCabinets = [];
+
+            for (let i = 1; i < rawLines.length; i++) {
+                const cols = rawLines[i].split(delimiter).map(function(c) { return c.trim(); });
+                if (cols.length < 4) continue;
+                const origin = cols[0];
+                const partNo = cols[1];
+                const totalStr = cols[2];
+                const partName = cols[3];
+
+                if (origin && origin !== '--') {
+                    currentOrigin = origin;
+                    if (!sections[currentOrigin]) {
+                        sections[currentOrigin] = [];
+                        sectionOrder.push(currentOrigin);
+                    }
+                    continue;
+                }
+
+                if (!currentOrigin) continue;
+                const qty = parseInt(totalStr, 10);
+                if (isNaN(qty) || qty <= 0) continue;
+
+                if (currentOrigin.toLowerCase() === 'devices') {
+                    devices.push({ name: partName, qty: qty, partNo: partNo });
+                    continue;
+                }
+
+                if (ALL_KNOWN_CABINETS.includes(partName)) {
+                    sections[currentOrigin].push({ cabinet: partName, qty: qty });
+                } else if (/^(KSL|XSL|GSL|V|Y|T|M|B2|J|E|Q)/i.test(partName) && !/(frame|chain|plate|hoist|adapter|rigging|cover|dolly|bag|bracket)/i.test(partName)) {
+                    skippedCabinets.push(currentOrigin + ': ' + qty + 'x ' + partName);
+                }
+            }
+
+            const builtSources = [];
+            let idCounter = Date.now();
+
+            sectionOrder.forEach(function(origin) {
+                if (origin.toLowerCase() === 'devices') return;
+                const items = sections[origin];
+                if (!items || items.length === 0) return;
+
+                const isStereoHint = /\bL\s*\/\s*R\b/i.test(origin);
+                const isFlownHint = /array|flown|hang|main|side/i.test(origin);
+
+                items.forEach(function(item) {
+                    const isSL = CABINETS.SL_SERIES.includes(item.cabinet);
+                    const isStandard = CABINETS.STANDARD.includes(item.cabinet);
+                    const isSub = CABINETS.SUBS.includes(item.cabinet);
+                    const isLineArray = isSL || isStandard;
+                    const isFlown = isSub && isFlownHint;
+                    const canStereo = isLineArray || (isSub && isFlown);
+                    const isStereo = canStereo && isStereoHint && item.qty >= 2;
+                    const perSideQty = isStereo ? Math.ceil(item.qty / 2) : item.qty;
+                    const sourceName = items.length > 1 ? (origin + ' (' + item.cabinet + ')') : origin;
+
+                    builtSources.push({
+                        id: idCounter++,
+                        name: sourceName,
+                        cabinet: item.cabinet,
+                        quantity: perSideQty,
+                        isAP: isSL,
+                        isLinked: false,
+                        isStereo: isStereo,
+                        isFlown: isFlown
+                    });
+                });
+            });
+
+            if (builtSources.length === 0) throw new Error('No recognized speaker cabinets were found in this CSV.');
+            return { sources: builtSources, devices: devices, skippedCabinets: skippedCabinets };
+        }
+
+        function escapeHtml(str) {
+            const safe = (str === null || str === undefined) ? '' : String(str);
+            return safe.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        function csvCell(val) {
+            const s = (val === null || val === undefined) ? '' : String(val);
+            return /[",\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
+        }
+
+        function cloneRacks(racks) {
+            return racks.map(function(rack) {
+                return {
+                    id: rack.id,
+                    type: rack.type,
+                    name: rack.name,
+                    shortName: rack.shortName,
+                    idRange: rack.idRange,
+                    ampModel: rack.ampModel,
+                    tier: rack.tier,
+                    capacity: rack.capacity,
+                    ampIds: rack.ampIds.slice(),
+                    amps: rack.amps.map(function(slots) { return slots.slice(); })
+                };
+            });
+        }
+
+        function formatIdRange(ampIds) {
+            if (!ampIds || ampIds.length === 0) return '';
+            if (ampIds.length === 1) return ampIds[0];
+            return ampIds[0] + '–' + ampIds[ampIds.length - 1];
+        }
+
+        function getAmpSummary(channels) {
+            const usedChannels = channels.filter(Boolean);
+            const sourceMap = {};
+            const sourceList = [];
+            usedChannels.forEach(function(ch) {
+                const key = ch.sourceId + '|' + ch.cabinet;
+                if (!sourceMap[key]) {
+                    sourceMap[key] = true;
+                    sourceList.push({ sourceName: ch.sourceName, cabinet: ch.cabinet });
+                }
+            });
+            return { usedCount: usedChannels.length, sources: sourceList, isShared: sourceList.length > 1 };
+        }
+
+        function buildAmpBlocks(ampChannels) {
+            const blocks = [];
+            let i = 0;
+            while (i < 4) {
+                const ch = ampChannels[i];
+                const next = ampChannels[i + 1];
+                if ((i === 0 || i === 2) && ch && next && ch.pairKey && next.pairKey === ch.pairKey) {
+                    const pairLabel = i === 0 ? 'A/B' : 'C/D';
+                    blocks.push({ key: pairLabel, header: 'Channel ' + pairLabel, startSlot: i, span: 2, data: ch, isPair: true });
+                    i += 2;
+                } else {
+                    const singleLabel = CHANNEL_LABELS[i];
+                    blocks.push({ key: singleLabel, header: 'Ch ' + singleLabel, startSlot: i, span: 1, data: ch, isPair: false });
+                    i += 1;
+                }
+            }
+            return blocks;
+        }
+
+        function formatChannelCSV(ch) {
+            if (!ch) return 'Unused';
+            const sidePart = ch.side ? (' (' + ch.side + ')') : '';
+            const pairPart = ch.pairKey ? ' [2-Ch Active]' : '';
+            return ch.sourceName + ' ' + ch.cabinet + sidePart + ' - ' + ch.label + pairPart;
+        }
+
+        function generatePatchSheetHTML(allocatedRacks, sources, totalAmps, isCustom, autoPrint) {
+            const timestamp = new Date().toLocaleString();
+            const rackSummaryBadges = allocatedRacks.map(function(r) {
+                const used = r.amps.filter(function(a) { return a.some(Boolean); }).length;
+                return '<span class="badge">' + escapeHtml(r.shortName) + ' (' + escapeHtml(r.idRange) + ') &middot; ' + used + '/' + r.capacity + ' amps</span>';
+            }).join('');
+
+            const sourceSummaryRows = sources.filter(function(s) { return (s.quantity || 0) > 0; }).map(function(s) {
+                const isLineArray = CABINETS.SL_SERIES.includes(s.cabinet) || CABINETS.STANDARD.includes(s.cabinet);
+                const isSub = CABINETS.SUBS.includes(s.cabinet);
+                const isPoint = CABINETS.POINT_SOURCE.includes(s.cabinet);
+                const isStereoActive = (isLineArray || (isSub && s.isFlown)) && s.isStereo;
+                let mode = 'Subwoofer';
+                if (isLineArray) mode = (s.isStereo ? 'Stereo' : 'Mono') + ' / ' + (s.isAP ? 'AP' : 'Standard');
+                else if (isSub && s.isFlown) mode = 'Flown / ' + (s.isStereo ? 'Stereo' : 'Mono');
+                else if (isPoint) mode = s.isLinked ? 'Linked' : 'Unlinked';
+                const qtyLabel = isStereoActive ? (s.quantity + ' / side (' + (s.quantity * 2) + ' total)') : String(s.quantity);
+                return '<tr><td><strong>' + escapeHtml(s.name || 'Unnamed Source') + '</strong></td><td>' + escapeHtml(s.cabinet) + '</td><td>' + escapeHtml(qtyLabel) + '</td><td>' + escapeHtml(mode) + '</td></tr>';
+            }).join('');
+
+            const rackSections = allocatedRacks.map(function(rack) {
+                const used = rack.amps.filter(function(a) { return a.some(Boolean); }).length;
+                const ampCards = rack.amps.map(function(ampChannels, idx) {
+                    const ampId = rack.ampIds[idx] || '';
+                    const summary = getAmpSummary(ampChannels);
+                    const blocks = buildAmpBlocks(ampChannels);
+                    const sourceBadges = summary.usedCount > 0
+                        ? summary.sources.map(function(s) {
+                            return '<span class="src-chip"><strong>' + escapeHtml(s.sourceName) + '</strong> <span class="cab-pill">' + escapeHtml(s.cabinet) + '</span></span>';
+                        }).join('')
+                        : '<span class="muted">Spare / Unassigned</span>';
+                    const sharedBadge = summary.isShared ? '<span class="shared-pill">Shared (' + summary.sources.length + ' sources)</span>' : '';
+                    const chCountBadge = summary.usedCount > 0 ? '<span class="ch-count">' + summary.usedCount + '/4 ch used</span>' : '';
+
+                    const chGrid = blocks.map(function(blk) {
+                        const spanClass = blk.span === 2 ? ' ch-span-2' : '';
+                        const colorClass = blk.data ? (' ch-' + blk.key.replace('/', '')) : ' ch-unused';
+                        if (!blk.data) {
+                            return '<div class="ch-card' + spanClass + colorClass + '"><div class="ch-hdr">' + escapeHtml(blk.header) + '</div><div class="ch-unused-txt">Unused</div></div>';
+                        }
+                        const pairTag = blk.isPair ? ' <span class="pair-badge">2-ch</span>' : '';
+                        return '<div class="ch-card' + spanClass + colorClass + '"><div class="ch-hdr"><span class="ch-dot"></span>' + escapeHtml(blk.header) + pairTag + '</div><div class="ch-src">' + escapeHtml(blk.data.sourceName) + ' &middot; ' + escapeHtml(blk.data.cabinet) + '</div><div class="ch-box">' + escapeHtml(blk.data.label) + '</div></div>';
+                    }).join('');
+
+                    return '<div class="amp-card' + (summary.usedCount === 0 ? ' amp-spare' : '') + '">' +
+                        '<div class="amp-top"><div class="amp-top-left">' +
+                        '<span class="amp-id">' + escapeHtml(ampId) + '</span>' +
+                        '<span class="amp-label">Amp ' + (idx + 1) + ' &middot; ' + escapeHtml(rack.ampModel) + '</span>' +
+                        sourceBadges + sharedBadge + '</div>' + chCountBadge + '</div>' +
+                        '<div class="ch-grid">' + chGrid + '</div></div>';
+                }).join('');
+
+                return '<section class="rack-section"><div class="rack-header"><h2>' + escapeHtml(rack.name) + ' <span class="rack-range">' + escapeHtml(rack.idRange) + '</span></h2><span class="rack-load">' + used + ' / ' + rack.capacity + ' amps used</span></div><div class="amp-list">' + ampCards + '</div></section>';
+            }).join('');
+
+            const sourcesBlock = sourceSummaryRows
+                ? '<div class="summary-box"><h3>System Sources Overview</h3><table><thead><tr><th>Source</th><th>Cabinet</th><th>Quantity</th><th>Config</th></tr></thead><tbody>' + sourceSummaryRows + '</tbody></table></div>'
+                : '';
+
+            const customTag = isCustom ? ' &middot; <strong>Imported / Custom Allocation</strong>' : '';
+            const printScript = autoPrint ? ('<' + 'script>window.addEventListener("load", function() { window.print(); });<' + '/script>') : '';
+
+            return [
+                '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>d&amp;b Amp Inspector Patch Sheet</title><style>',
+                '*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;color:#111827;background:#f3f4f6;margin:0;padding:24px;line-height:1.35}',
+                '.sheet{max-width:1080px;margin:0 auto;background:#fff;padding:26px 30px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,.08)}',
+                '.header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border-bottom:2px solid #111827;padding-bottom:14px;margin-bottom:16px}',
+                '.header h1{margin:0 0 4px;font-size:22px}.header p{margin:0;font-size:13px;color:#4b5563}',
+                '.print-btn{background:#0284c7;color:#fff;border:none;padding:8px 14px;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer}',
+                '.meta-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:18px}',
+                '.badge{background:#e0f2fe;color:#0c4a6e;border:1px solid #bae6fd;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600}',
+                '.summary-box{margin-bottom:20px}.summary-box h3{margin:0 0 8px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#4b5563}',
+                'table{width:100%;border-collapse:collapse;font-size:12px;border:1px solid #e5e7eb}th{background:#f9fafb;text-align:left;padding:7px 10px;border-bottom:1px solid #d1d5db;font-size:10.5px;text-transform:uppercase;color:#374151}td{padding:7px 10px;border-bottom:1px solid #e5e7eb}',
+                '.rack-section{border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;margin-bottom:20px;page-break-inside:avoid;break-inside:avoid}',
+                '.rack-header{background:#111827;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}',
+                '.rack-header h2{margin:0;font-size:15px}.rack-range{font-size:12px;font-weight:600;color:#7dd3fc;margin-left:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}',
+                '.rack-load{font-size:12px;background:rgba(56,189,248,.2);color:#7dd3fc;border:1px solid rgba(56,189,248,.35);padding:2px 8px;border-radius:4px;font-weight:600}',
+                '.amp-list{padding:12px;display:flex;flex-direction:column;gap:10px;background:#f8fafc}',
+                '.amp-card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;page-break-inside:avoid;break-inside:avoid}',
+                '.amp-spare{background:#f9fafb;border-style:dashed;border-color:#cbd5e1}',
+                '.amp-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}',
+                '.amp-top-left{display:flex;align-items:center;flex-wrap:wrap;gap:6px}',
+                '.amp-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:800;background:#0284c7;color:#fff;padding:3px 8px;border-radius:4px}',
+                '.amp-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;background:#1f2937;color:#f3f4f6;padding:3px 7px;border-radius:4px}',
+                '.src-chip{display:inline-flex;align-items:center;gap:4px;background:#f1f5f9;border:1px solid #e2e8f0;padding:2px 7px;border-radius:4px;font-size:12px}',
+                '.cab-pill{color:#0284c7;font-weight:700;font-size:11px}',
+                '.shared-pill{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px}',
+                '.ch-count{font-size:11px;color:#64748b;font-weight:600}',
+                '.ch-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}',
+                '.ch-span-2{grid-column:span 2 / span 2}',
+                '.ch-card{border-radius:6px;padding:8px 10px;border:1.5px solid #e2e8f0}',
+                '.ch-hdr{display:flex;align-items:center;gap:5px;font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px}',
+                '.ch-dot{width:8px;height:8px;border-radius:999px;display:inline-block}',
+                '.pair-badge{font-size:9px;background:rgba(0,0,0,.08);padding:1px 4px;border-radius:3px;font-weight:700}',
+                '.ch-src{font-size:10.5px;font-weight:700;margin-bottom:1px}',
+                '.ch-box{font-size:13px;font-weight:700;color:#0f172a}',
+                '.ch-unused{background:#f8fafc;border-color:#e2e8f0}.ch-unused .ch-hdr{color:#94a3b8}.ch-unused-txt{font-size:12px;font-style:italic;color:#94a3b8}',
+                '.ch-A{background:#f0f9ff;border-color:#38bdf8}.ch-A .ch-hdr,.ch-A .ch-src{color:#0369a1}.ch-A .ch-dot{background:#0284c7}',
+                '.ch-B{background:#ecfdf5;border-color:#34d399}.ch-B .ch-hdr,.ch-B .ch-src{color:#047857}.ch-B .ch-dot{background:#059669}',
+                '.ch-C{background:#fffbeb;border-color:#fbbf24}.ch-C .ch-hdr,.ch-C .ch-src{color:#b45309}.ch-C .ch-dot{background:#d97706}',
+                '.ch-D{background:#f5f3ff;border-color:#a78bfa}.ch-D .ch-hdr,.ch-D .ch-src{color:#6d28d9}.ch-D .ch-dot{background:#7c3aed}',
+                '.ch-AB{background:linear-gradient(90deg,#f0f9ff 0%,#ecfdf5 100%);border-color:#14b8a6}.ch-AB .ch-hdr,.ch-AB .ch-src{color:#0f766e}.ch-AB .ch-dot{background:linear-gradient(90deg,#0284c7,#059669)}',
+                '.ch-CD{background:linear-gradient(90deg,#fffbeb 0%,#f5f3ff 100%);border-color:#c084fc}.ch-CD .ch-hdr,.ch-CD .ch-src{color:#7e22ce}.ch-CD .ch-dot{background:linear-gradient(90deg,#d97706,#7c3aed)}',
+                '.muted{color:#9ca3af;font-style:italic}',
+                '@media print{body{background:#fff;padding:0}.sheet{box-shadow:none;padding:0;max-width:none}.print-btn{display:none}*{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important}}',
+                '</style></head><body><div class="sheet">',
+                '<div class="header"><div><h1>d&amp;b Amp Rack Patch Sheet</h1><p>Generated ' + escapeHtml(timestamp) + ' &middot; Total Amps: <strong>' + totalAmps + '</strong> &middot; Racks: <strong>' + allocatedRacks.length + '</strong>' + customTag + '</p></div><button class="print-btn" onclick="window.print()">Print / Save as PDF</button></div>',
+                '<div class="meta-bar">' + rackSummaryBadges + '</div>',
+                sourcesBlock,
+                rackSections,
+                '</div>',
+                printScript,
+                '</body></html>'
+            ].join('\n');
+        }
+
+        function generatePatchCSV(allocatedRacks) {
+            const headers = ['Rack', 'Amp ID', 'Amp', 'Amp Model', 'Source(s)', 'Ch A', 'Ch B', 'Ch C', 'Ch D'];
+            const lines = [headers.map(csvCell).join(',')];
+            allocatedRacks.forEach(function(rack) {
+                rack.amps.forEach(function(ampChannels, idx) {
+                    const summary = getAmpSummary(ampChannels);
+                    const sourcesText = summary.usedCount === 0
+                        ? 'Spare / Unassigned'
+                        : summary.sources.map(function(s) { return s.sourceName + ' (' + s.cabinet + ')'; }).join(' + ');
+                    const row = [
+                        rack.name,
+                        rack.ampIds[idx] || '',
+                        'Amp ' + (idx + 1),
+                        rack.ampModel,
+                        sourcesText
+                    ].concat(ampChannels.map(formatChannelCSV));
+                    lines.push(row.map(csvCell).join(','));
+                });
+            });
+            return lines.join('\n');
+        }
+
+        function downloadFile(content, filename, mimeType) {
+            const blob = new Blob([content], { type: mimeType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        function buildUnitsForSide(src, sideLabel) {
+            const cab = src.cabinet;
+            const qty = src.quantity || 0;
+            const isSL = CABINETS.SL_SERIES.includes(cab);
+            const isStandardTop = CABINETS.STANDARD.includes(cab);
+            const isSub = CABINETS.SUBS.includes(cab);
+            const isPointSource = CABINETS.POINT_SOURCE.includes(cab);
+            const boxWord = isSub ? 'Sub' : 'Box';
+            const prefix = sideLabel ? (sideLabel + ' ') : '';
+            const units = [];
+
+            if (isSL) {
+                if (src.isAP) {
+                    for (let i = 1; i <= qty; i++) units.push({ size: 2, label: prefix + boxWord + ' ' + i });
+                } else {
+                    for (let i = 1; i <= qty; i += 2) {
+                        units.push({ size: 2, label: i + 1 <= qty ? (prefix + boxWord + ' ' + i + ' & ' + (i + 1)) : (prefix + boxWord + ' ' + i) });
+                    }
+                }
+            } else if (isStandardTop) {
+                if (src.isAP) {
+                    for (let i = 1; i <= qty; i++) units.push({ size: 1, label: prefix + boxWord + ' ' + i });
+                } else {
+                    for (let i = 1; i <= qty; i += 2) {
+                        units.push({ size: 1, label: i + 1 <= qty ? (prefix + boxWord + 'es ' + i + '–' + (i + 1)) : (prefix + boxWord + ' ' + i) });
+                    }
+                }
+            } else if (isSub) {
+                for (let i = 1; i <= qty; i++) units.push({ size: cab === 'SL-SUB' ? 2 : 1, label: prefix + boxWord + ' ' + i });
+            } else if (isPointSource) {
+                if (cab === 'M2') {
+                    for (let i = 1; i <= qty; i++) units.push({ size: src.isLinked ? 1 : 2, label: prefix + boxWord + ' ' + i });
+                } else if (src.isLinked) {
+                    for (let i = 1; i <= qty; i += 2) {
+                        units.push({ size: 1, label: i + 1 <= qty ? (prefix + boxWord + 'es ' + i + '–' + (i + 1)) : (prefix + boxWord + ' ' + i) });
+                    }
+                } else {
+                    for (let i = 1; i <= qty; i++) units.push({ size: 1, label: prefix + boxWord + ' ' + i });
+                }
+            }
+            return units;
+        }
+
+        function buildDemandUnits(src) {
+            const cab = src.cabinet;
+            const qty = src.quantity || 0;
+            if (qty <= 0) return [];
+
+            const isSL = CABINETS.SL_SERIES.includes(cab);
+            const isStandardTop = CABINETS.STANDARD.includes(cab);
+            const isSub = CABINETS.SUBS.includes(cab);
+            const isLineArray = isSL || isStandardTop;
+            const supportsStereo = isLineArray || (isSub && src.isFlown);
+            const tier = (cab === 'SL-SUB' || cab === 'M2') ? 'd90_only' : (isSL ? 'sl_top' : 'standard');
+            const modeLabel = isLineArray
+                ? (src.isAP ? 'AP' : 'Standard')
+                : (CABINETS.POINT_SOURCE.includes(cab)
+                    ? (src.isLinked ? 'Linked' : 'Unlinked')
+                    : (src.isFlown ? 'Flown' : 'Sub'));
+            const sides = (supportsStereo && src.isStereo) ? ['L', 'R'] : [null];
+            const demands = [];
+
+            sides.forEach(function(side) {
+                const units = buildUnitsForSide(src, side);
+                units.forEach(function(u, idx) {
+                    demands.push({
+                        sourceId: src.id,
+                        sourceName: src.name || 'Unnamed Source',
+                        cabinet: cab,
+                        side: side === 'L' ? 'Left' : (side === 'R' ? 'Right' : null),
+                        tier: tier,
+                        modeLabel: modeLabel,
+                        label: u.label,
+                        size: u.size,
+                        pairKey: u.size === 2 ? (src.id + '-' + (side || 'M') + '-' + idx) : null
+                    });
+                });
+            });
+
+            return demands;
+        }
+
+        function App() {
+            const [sources, setSources] = useState([
+                { id: 1, name: 'Main L/R', cabinet: 'XSL8', quantity: 8, isAP: true, isLinked: false, isStereo: true, isFlown: false },
+                { id: 2, name: 'Subs', cabinet: 'SL-SUB', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false },
+                { id: 3, name: 'Front Fills', cabinet: 'Y10P', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false }
+            ]);
+            const [selectedRackId, setSelectedRackId] = useState(null);
+            const [customRacks, setCustomRacks] = useState(null);
+            const [selectedBlock, setSelectedBlock] = useState(null);
+            const [importNotice, setImportNotice] = useState(null);
+            const fileInputRef = useRef(null);
+
+            const [showGeminiPanel, setShowGeminiPanel] = useState(false);
+            const [showApiSettings, setShowApiSettings] = useState(false);
+            const [geminiKey, setGeminiKey] = useState(function() {
+                try { return localStorage.getItem('db_amp_calc_gemini_key') || ''; } catch (e) { return ''; }
+            });
+            const [geminiModel, setGeminiModel] = useState(function() {
+                try { return localStorage.getItem('db_amp_calc_gemini_model') || DEFAULT_GEMINI_MODEL; } catch (e) { return DEFAULT_GEMINI_MODEL; }
+            });
+            const [geminiPrompt, setGeminiPrompt] = useState('');
+            const [geminiBusy, setGeminiBusy] = useState(false);
+            const [geminiStatus, setGeminiStatus] = useState(null);
+
+            useEffect(() => {
+                const onKeyDown = (e) => {
+                    if (e.key === 'Escape') {
+                        if (selectedBlock) setSelectedBlock(null);
+                        else setSelectedRackId(null);
+                    }
+                };
+                window.addEventListener('keydown', onKeyDown);
+                return () => window.removeEventListener('keydown', onKeyDown);
+            }, [selectedBlock]);
+
+            const saveGeminiKey = (val) => {
+                setGeminiKey(val);
+                try { localStorage.setItem('db_amp_calc_gemini_key', val); } catch (e) {}
+            };
+
+            const saveGeminiModel = (val) => {
+                setGeminiModel(val);
+                try { localStorage.setItem('db_amp_calc_gemini_model', val); } catch (e) {}
+            };
+
+            const clearCustom = () => {
+                setCustomRacks(null);
+                setSelectedBlock(null);
+                setGeminiStatus(null);
+            };
+
+            const handleImportFile = (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                const lowerName = file.name.toLowerCase();
+
+                if (lowerName.endsWith('.dbpr') || lowerName.endsWith('.sqlite') || lowerName.endsWith('.db')) {
+                    const reader = new FileReader();
+                    reader.onload = async function(evt) {
+                        try {
+                            const result = await parseArrayCalcDBPR(evt.target.result);
+                            if (result.sources.length > 0) setSources(result.sources);
+                            if (result.racks.length > 0) {
+                                setCustomRacks(result.racks);
+                                setSelectedRackId(result.racks[0].id);
+                            } else {
+                                setCustomRacks(null);
+                            }
+                            setSelectedBlock(null);
+                            setImportNotice({
+                                type: 'ok',
+                                kind: 'dbpr',
+                                filename: file.name,
+                                sourceCount: result.sources.length,
+                                rackCount: result.rackCount,
+                                ampCount: result.ampCount
+                            });
+                        } catch (err) {
+                            setImportNotice({
+                                type: 'error',
+                                filename: file.name,
+                                message: err.message || 'Could not parse .dbpr file.'
+                            });
+                        }
+                        e.target.value = '';
+                    };
+                    reader.readAsArrayBuffer(file);
+                    return;
+                }
+
+                const reader = new FileReader();
+                reader.onload = function(evt) {
+                    try {
+                        const result = parseArrayCalcPartsCSV(String(evt.target.result || ''));
+                        clearCustom();
+                        setSources(result.sources);
+                        const devText = result.devices.length > 0
+                            ? result.devices.map(function(d) { return d.qty + '× ' + d.name; }).join(' · ')
+                            : 'None listed';
+                        setImportNotice({
+                            type: 'ok',
+                            kind: 'csv',
+                            filename: file.name,
+                            sourceCount: result.sources.length,
+                            devicesText: devText,
+                            skipped: result.skippedCabinets
+                        });
+                    } catch (err) {
+                        setImportNotice({
+                            type: 'error',
+                            filename: file.name,
+                            message: err.message || 'Could not parse CSV.'
+                        });
+                    }
+                    e.target.value = '';
+                };
+                reader.readAsText(file);
+            };
+
+            const addSource = () => {
+                clearCustom();
+                setSources([...sources, { id: Date.now(), name: 'Source ' + (sources.length + 1), cabinet: 'V8', quantity: 4, isAP: false, isLinked: false, isStereo: false, isFlown: false }]);
+            };
+
+            const updateSource = (id, field, value) => {
+                clearCustom();
+                setSources(sources.map(src => src.id === id ? { ...src, [field]: value } : src));
+            };
+
+            const removeSource = (id) => {
+                clearCustom();
+                setSources(sources.filter(src => src.id !== id));
+            };
+
+            const getSourceRequirements = (src) => {
+                const cab = src.cabinet;
+                const qty = src.quantity || 0;
+                const isSL = CABINETS.SL_SERIES.includes(cab);
+                const isStandardTop = CABINETS.STANDARD.includes(cab);
+                const isSub = CABINETS.SUBS.includes(cab);
+                const isPointSource = CABINETS.POINT_SOURCE.includes(cab);
+                const isLineArray = isSL || isStandardTop;
+                const supportsStereo = isLineArray || (isSub && src.isFlown);
+
+                let channelsPerSide = 0;
+                let calcText = '';
+
+                if (isSL) {
+                    channelsPerSide = src.isAP ? qty * 2 : Math.ceil(qty / 2) * 2;
+                    calcText = src.isAP ? '2 ch / box (AP)' : '2 ch / pair (Std)';
+                } else if (isStandardTop) {
+                    channelsPerSide = src.isAP ? qty : Math.ceil(qty / 2);
+                    calcText = src.isAP ? '1 ch / box (AP)' : '0.5 ch / box (Std)';
+                } else if (isSub) {
+                    channelsPerSide = cab === 'SL-SUB' ? qty * 2 : qty;
+                    calcText = cab === 'SL-SUB' ? '2 ch / sub' : '1 ch / sub';
+                    if (src.isFlown) calcText += ' (Flown)';
+                } else if (isPointSource) {
+                    if (cab === 'M2') {
+                        channelsPerSide = src.isLinked ? qty : qty * 2;
+                        calcText = src.isLinked ? '1 ch / box (Linked)' : '2 ch / box (Unlinked)';
+                    } else {
+                        channelsPerSide = src.isLinked ? Math.ceil(qty / 2) : qty;
+                        calcText = src.isLinked ? '0.5 ch / box (Linked)' : '1 ch / box (Unlinked)';
+                    }
+                }
+
+                const stereoMultiplier = (supportsStereo && src.isStereo) ? 2 : 1;
+                if (stereoMultiplier === 2) calcText += ' × 2 (Stereo)';
+                const totalChannels = channelsPerSide * stereoMultiplier;
+
+                return { totalChannels, ampsRequired: Math.ceil(totalChannels / 4), calcText, isLineArray, isSL, isSub, isPointSource, supportsStereo };
+            };
+
+            const { totalAmps, totalChannelsAll, autoRacks, allDemandUnits, impossible } = useMemo(() => {
+                let d90OnlyChannels = 0, slTopChannels = 0, standardChannels = 0;
+                const allUnits = [];
+
+                sources.forEach(src => {
+                    const req = getSourceRequirements(src);
+                    if (src.cabinet === 'SL-SUB' || src.cabinet === 'M2') d90OnlyChannels += req.totalChannels;
+                    else if (CABINETS.SL_SERIES.includes(src.cabinet)) slTopChannels += req.totalChannels;
+                    else standardChannels += req.totalChannels;
+                    buildDemandUnits(src).forEach(u => allUnits.push(u));
+                });
+
+                const totalCh = d90OnlyChannels + slTopChannels + standardChannels;
+                if (totalCh === 0) return { totalAmps: 0, totalChannelsAll: 0, autoRacks: [], allDemandUnits: [], impossible: false };
+
+                const minD90Amps = Math.ceil(d90OnlyChannels / 4);
+                const minD90PlusSLAmps = Math.ceil((d90OnlyChannels + slTopChannels) / 4);
+                const totalNeededAmps = Math.ceil(totalCh / 4);
+
+                let bestScore = Infinity, bestAllocation = null;
+                for (let d4 = 0; d4 <= INVENTORY.d40_6.available; d4++) {
+                    for (let d9 = 0; d9 <= INVENTORY.d90_3.available; d9++) {
+                        for (let d2 = 0; d2 <= INVENTORY.d20_3.available; d2++) {
+                            for (let d1 = 0; d1 <= INVENTORY.d20_1.available; d1++) {
+                                const d90Cap = d9 * INVENTORY.d90_3.capacity;
+                                const d40Cap = d4 * INVENTORY.d40_6.capacity;
+                                const d20Cap = (d2 * INVENTORY.d20_3.capacity) + (d1 * INVENTORY.d20_1.capacity);
+                                const totalCap = d90Cap + d40Cap + d20Cap;
+                                if (d90Cap < minD90Amps) continue;
+                                if ((d90Cap + d40Cap) < minD90PlusSLAmps) continue;
+                                if (totalCap >= totalNeededAmps) {
+                                    const score = ((totalCap - totalNeededAmps) * 1000) + ((d4 + d9 + d2 + d1) * 10) - d9;
+                                    if (score < bestScore) {
+                                        bestScore = score;
+                                        bestAllocation = { d40_6: d4, d90_3: d9, d20_3: d2, d20_1: d1 };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!bestAllocation) {
+                    return { totalAmps: totalNeededAmps, totalChannelsAll: totalCh, autoRacks: [], allDemandUnits: allUnits, impossible: true };
+                }
+
+                const racks = [];
+                ['d90_3', 'd40_6', 'd20_3', 'd20_1'].forEach(key => {
+                    const count = bestAllocation[key];
+                    const meta = INVENTORY[key];
+                    for (let i = 1; i <= count; i++) {
+                        const ampIds = meta.ampIds[i - 1].slice();
+                        const ampSlots = [];
+                        for (let s = 0; s < meta.capacity; s++) ampSlots.push([null, null, null, null]);
+                        racks.push({
+                            id: key + '-' + i,
+                            type: key,
+                            name: meta.name + ' #' + i,
+                            shortName: count > 1 ? (meta.name + ' #' + i) : meta.name,
+                            idRange: formatIdRange(ampIds),
+                            ampModel: meta.ampModel,
+                            tier: meta.tier,
+                            capacity: meta.capacity,
+                            ampIds: ampIds,
+                            amps: ampSlots
+                        });
+                    }
+                });
+
+                const placeUnit = (unit, tierOrder) => {
+                    if (unit.size === 2) {
+                        for (let t = 0; t < tierOrder.length; t++) {
+                            for (let r = 0; r < racks.length; r++) {
+                                if (racks[r].tier !== tierOrder[t]) continue;
+                                for (let a = 0; a < racks[r].amps.length; a++) {
+                                    const slots = racks[r].amps[a];
+                                    const usedCount = slots.filter(Boolean).length;
+                                    if (usedCount > 0 && usedCount <= 2) {
+                                        if (slots[0] === null && slots[1] === null) { slots[0] = unit; slots[1] = unit; return true; }
+                                        if (slots[2] === null && slots[3] === null) { slots[2] = unit; slots[3] = unit; return true; }
+                                    }
+                                }
+                            }
+                        }
+                        for (let t = 0; t < tierOrder.length; t++) {
+                            for (let r = 0; r < racks.length; r++) {
+                                if (racks[r].tier !== tierOrder[t]) continue;
+                                for (let a = 0; a < racks[r].amps.length; a++) {
+                                    const slots = racks[r].amps[a];
+                                    if (slots.filter(Boolean).length === 0) { slots[0] = unit; slots[1] = unit; return true; }
+                                }
+                            }
+                        }
+                        return false;
+                    }
+
+                    for (let t = 0; t < tierOrder.length; t++) {
+                        for (let r = 0; r < racks.length; r++) {
+                            if (racks[r].tier !== tierOrder[t]) continue;
+                            for (let a = 0; a < racks[r].amps.length; a++) {
+                                const slots = racks[r].amps[a];
+                                const usedCount = slots.filter(Boolean).length;
+                                if (usedCount > 0 && usedCount < 4) {
+                                    const emptyIdx = slots.indexOf(null);
+                                    if (emptyIdx !== -1) { slots[emptyIdx] = unit; return true; }
+                                }
+                            }
+                        }
+                    }
+                    for (let t = 0; t < tierOrder.length; t++) {
+                        for (let r = 0; r < racks.length; r++) {
+                            if (racks[r].tier !== tierOrder[t]) continue;
+                            for (let a = 0; a < racks[r].amps.length; a++) {
+                                const slots = racks[r].amps[a];
+                                if (slots.filter(Boolean).length === 0) { slots[0] = unit; return true; }
+                            }
+                        }
+                    }
+                    return false;
+                };
+
+                allUnits.filter(u => u.tier === 'd90_only').forEach(u => placeUnit(u, ['d90']));
+                allUnits.filter(u => u.tier === 'sl_top').forEach(u => placeUnit(u, ['d40', 'd90']));
+                allUnits.filter(u => u.tier === 'standard').forEach(u => placeUnit(u, ['d20', 'd40', 'd90']));
+
+                return { totalAmps: totalNeededAmps, totalChannelsAll: totalCh, autoRacks: racks, allDemandUnits: allUnits, impossible: false };
+            }, [sources]);
+
+            const allocatedRacks = customRacks || autoRacks;
+            const isCustomPatch = customRacks !== null;
+            const displayedTotalAmps = isCustomPatch
+                ? allocatedRacks.reduce(function(sum, r) { return sum + r.capacity; }, 0)
+                : totalAmps;
+
+            const handleBlockClick = (rackId, ampIdx, blk) => {
+                if (!selectedBlock) {
+                    if (!blk.data) return;
+                    setSelectedBlock({ rackId: rackId, ampIdx: ampIdx, startSlot: blk.startSlot, span: blk.span, data: blk.data });
+                    return;
+                }
+
+                if (selectedBlock.rackId === rackId && selectedBlock.ampIdx === ampIdx && selectedBlock.startSlot === blk.startSlot) {
+                    setSelectedBlock(null);
+                    return;
+                }
+
+                const nextRacks = cloneRacks(allocatedRacks);
+                const srcRack = nextRacks.find(r => r.id === selectedBlock.rackId);
+                const dstRack = nextRacks.find(r => r.id === rackId);
+                if (!srcRack || !dstRack) { setSelectedBlock(null); return; }
+
+                const srcSlots = srcRack.amps[selectedBlock.ampIdx];
+                const dstSlots = dstRack.amps[ampIdx];
+
+                if (selectedBlock.span === 2) {
+                    const dstPairStart = blk.startSlot < 2 ? 0 : 2;
+                    if (dstSlots[dstPairStart] === null && dstSlots[dstPairStart + 1] === null) {
+                        srcSlots[selectedBlock.startSlot] = null;
+                        srcSlots[selectedBlock.startSlot + 1] = null;
+                        dstSlots[dstPairStart] = selectedBlock.data;
+                        dstSlots[dstPairStart + 1] = selectedBlock.data;
+                        setCustomRacks(nextRacks);
+                        setSelectedBlock(null);
+                        return;
+                    }
+                    if (blk.span === 2 && blk.data) {
+                        const tmp = dstSlots[dstPairStart];
+                        srcSlots[selectedBlock.startSlot] = tmp;
+                        srcSlots[selectedBlock.startSlot + 1] = tmp;
+                        dstSlots[dstPairStart] = selectedBlock.data;
+                        dstSlots[dstPairStart + 1] = selectedBlock.data;
+                        setCustomRacks(nextRacks);
+                        setSelectedBlock(null);
+                        return;
+                    }
+                    setGeminiStatus({ type: 'error', text: '2-channel active boxes can only move to an empty A/B or C/D pair, or swap with another 2-channel pair.' });
+                    setSelectedBlock(null);
+                    return;
+                }
+
+                if (!blk.data) {
+                    srcSlots[selectedBlock.startSlot] = null;
+                    dstSlots[blk.startSlot] = selectedBlock.data;
+                    setCustomRacks(nextRacks);
+                    setSelectedBlock(null);
+                    return;
+                }
+
+                if (blk.span === 1 && blk.data) {
+                    const tmp = dstSlots[blk.startSlot];
+                    srcSlots[selectedBlock.startSlot] = tmp;
+                    dstSlots[blk.startSlot] = selectedBlock.data;
+                    setCustomRacks(nextRacks);
+                    setSelectedBlock(null);
+                    return;
+                }
+
+                setGeminiStatus({ type: 'error', text: 'A 1-channel box cannot swap directly with a 2-channel active pair. Move one to an unused slot first.' });
+                setSelectedBlock(null);
+            };
+
+            const handleGeminiAllocate = async () => {
+                if (!geminiKey.trim()) {
+                    setShowApiSettings(true);
+                    setGeminiStatus({ type: 'error', text: 'Enter your Gemini API key first (stored locally in your browser).' });
+                    return;
+                }
+                if (!geminiPrompt.trim()) {
+                    setGeminiStatus({ type: 'error', text: 'Type how you want the sources allocated to amps.' });
+                    return;
+                }
+
+                setGeminiBusy(true);
+                setGeminiStatus(null);
+
+                try {
+                    const allAvailableRacks = [];
+                    ['d90_3', 'd40_6', 'd20_3', 'd20_1'].forEach(key => {
+                        const meta = INVENTORY[key];
+                        for (let i = 0; i < meta.available; i++) {
+                            const ampIds = meta.ampIds[i].slice();
+                            const ampSlots = [];
+                            for (let s = 0; s < meta.capacity; s++) ampSlots.push([null, null, null, null]);
+                            allAvailableRacks.push({
+                                id: key + '-' + (i + 1),
+                                type: key,
+                                name: meta.name + ' #' + (i + 1),
+                                shortName: meta.available > 1 ? (meta.name + ' #' + (i + 1)) : meta.name,
+                                idRange: formatIdRange(ampIds),
+                                ampModel: meta.ampModel,
+                                tier: meta.tier,
+                                capacity: meta.capacity,
+                                ampIds: ampIds,
+                                amps: ampSlots
+                            });
+                        }
+                    });
+
+                    const unitPayload = allDemandUnits.map((u, idx) => ({
+                        unitId: idx,
+                        sourceName: u.sourceName,
+                        cabinet: u.cabinet,
+                        side: u.side || 'Mono',
+                        label: u.label,
+                        size: u.size,
+                        tier: u.tier
+                    }));
+
+                    const rackPayload = allAvailableRacks.map(r => ({
+                        rackName: r.name,
+                        ampModel: r.ampModel,
+                        ampIds: r.ampIds
+                    }));
+
+                    const instruction = [
+                        'You are a d&b audiotechnik systems tech assistant. Allocate every speaker unit to an amplifier ID and channel slot according to the user instructions.',
+                        'Rules:',
+                        '- Every unitId from UNITS must appear EXACTLY ONCE in assignments.',
+                        '- Each ampId has 4 slots: 0=Ch A, 1=Ch B, 2=Ch C, 3=Ch D.',
+                        '- If size === 2 (2-channel active box), startSlot MUST be 0 (uses A/B) or 2 (uses C/D), and it occupies both startSlot and startSlot+1.',
+                        '- If size === 1, startSlot is 0, 1, 2, or 3.',
+                        '- No two units may overlap on the same ampId and channel slot.',
+                        '- Respect amp tier compatibility when possible: d90_only (SL-SUB, M2) -> D90 (90.xx); sl_top (SL series) -> D40 (40.xx) or D90 (90.xx); standard -> D20 (20.xx), D40 (40.xx), or D90 (90.xx).',
+                        '- Return ONLY JSON matching: { "assignments": [ { "unitId": 0, "ampId": "40.01", "startSlot": 0 } ], "note": "short summary" }',
+                        '',
+                        'AVAILABLE RACKS:',
+                        JSON.stringify(rackPayload),
+                        '',
+                        'UNITS TO PLACE:',
+                        JSON.stringify(unitPayload),
+                        '',
+                        'USER INSTRUCTION:',
+                        geminiPrompt.trim()
+                    ].join('\n');
+
+                    const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(geminiModel.trim() || DEFAULT_GEMINI_MODEL) + ':generateContent?key=' + encodeURIComponent(geminiKey.trim());
+                    const res = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text: instruction }] }],
+                            generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
+                        })
+                    });
+
+                    if (!res.ok) {
+                        const errBody = await res.text();
+                        throw new Error('Gemini API error (' + res.status + '): ' + errBody.slice(0, 180));
+                    }
+
+                    const data = await res.json();
+                    const rawText = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text) || '';
+                    const parsed = JSON.parse(rawText);
+
+                    if (!parsed || !Array.isArray(parsed.assignments)) {
+                        throw new Error('Gemini did not return a valid assignments list.');
+                    }
+
+                    const ampLookup = {};
+                    allAvailableRacks.forEach(rack => {
+                        rack.ampIds.forEach((id, idx) => { ampLookup[id] = { rack: rack, ampIdx: idx }; });
+                    });
+
+                    const placed = {};
+                    parsed.assignments.forEach(item => {
+                        const uId = item.unitId;
+                        const unit = allDemandUnits[uId];
+                        const target = ampLookup[String(item.ampId)];
+                        let startSlot = parseInt(item.startSlot, 10);
+                        if (!unit || !target || placed[uId] || isNaN(startSlot)) return;
+
+                        if (unit.size === 2) {
+                            startSlot = startSlot < 2 ? 0 : 2;
+                            const slots = target.rack.amps[target.ampIdx];
+                            if (slots[startSlot] === null && slots[startSlot + 1] === null) {
+                                slots[startSlot] = unit;
+                                slots[startSlot + 1] = unit;
+                                placed[uId] = true;
+                            }
+                        } else if (startSlot >= 0 && startSlot <= 3) {
+                            const slots = target.rack.amps[target.ampIdx];
+                            if (slots[startSlot] === null) {
+                                slots[startSlot] = unit;
+                                placed[uId] = true;
+                            }
+                        }
+                    });
+
+                    let fallbackCount = 0;
+                    allDemandUnits.forEach((unit, uId) => {
+                        if (placed[uId]) return;
+                        const tiers = unit.tier === 'd90_only' ? ['d90'] : (unit.tier === 'sl_top' ? ['d40', 'd90'] : ['d20', 'd40', 'd90']);
+                        let done = false;
+                        for (let t = 0; t < tiers.length && !done; t++) {
+                            for (let r = 0; r < allAvailableRacks.length && !done; r++) {
+                                if (allAvailableRacks[r].tier !== tiers[t]) continue;
+                                for (let a = 0; a < allAvailableRacks[r].amps.length && !done; a++) {
+                                    const slots = allAvailableRacks[r].amps[a];
+                                    if (unit.size === 2) {
+                                        if (slots[0] === null && slots[1] === null) { slots[0] = unit; slots[1] = unit; done = true; }
+                                        else if (slots[2] === null && slots[3] === null) { slots[2] = unit; slots[3] = unit; done = true; }
+                                    } else {
+                                        const empty = slots.indexOf(null);
+                                        if (empty !== -1) { slots[empty] = unit; done = true; }
+                                    }
+                                }
+                            }
+                        }
+                        if (done) fallbackCount++;
+                    });
+
+                    const activeRacks = allAvailableRacks.filter(r => r.amps.some(a => a.some(Boolean)));
+                    setCustomRacks(activeRacks);
+                    setSelectedBlock(null);
+                    if (activeRacks.length > 0 && !activeRacks.some(r => r.id === selectedRackId)) {
+                        setSelectedRackId(activeRacks[0].id);
+                    }
+
+                    const note = parsed.note || 'Custom allocation applied.';
+                    setGeminiStatus({
+                        type: fallbackCount > 0 ? 'warn' : 'ok',
+                        text: fallbackCount > 0
+                            ? (note + ' (' + fallbackCount + ' conflicting/omitted unit(s) placed in next available slot.)')
+                            : note
+                    });
+                } catch (err) {
+                    setGeminiStatus({ type: 'error', text: err.message || 'Failed to call Gemini API.' });
+                } finally {
+                    setGeminiBusy(false);
+                }
+            };
+
+            const handlePrintPatch = () => {
+                const html = generatePatchSheetHTML(allocatedRacks, sources, displayedTotalAmps, isCustomPatch, true);
+                const win = window.open('', '_blank');
+                if (win) { win.document.open(); win.document.write(html); win.document.close(); }
+                else downloadFile(html, 'db-amp-inspector-patch.html', 'text/html;charset=utf-8');
+            };
+
+            const handleDownloadHTML = () => {
+                downloadFile(generatePatchSheetHTML(allocatedRacks, sources, displayedTotalAmps, isCustomPatch, false), 'db-amp-inspector-patch-' + new Date().toISOString().slice(0, 10) + '.html', 'text/html;charset=utf-8');
+            };
+
+            const handleDownloadCSV = () => {
+                downloadFile(generatePatchCSV(allocatedRacks), 'db-amp-inspector-patch-' + new Date().toISOString().slice(0, 10) + '.csv', 'text/csv;charset=utf-8');
+            };
+
+            const selectedRack = allocatedRacks.find(r => r.id === selectedRackId) || null;
+            const canExport = allocatedRacks.length > 0 && (isCustomPatch || !impossible);
+
+            return (
+                <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
+                    <header className="mb-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-gray-800 pb-6">
+                        <div>
+                            <h1 className="text-3xl font-bold text-white tracking-tight">d&b Amp Calculator</h1>
+                            <p className="text-gray-400 mt-1">Intelligent System Design & Rack Optimization</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <input
+                                ref={fileInputRef}
+                                type="file"
+                                accept=".dbpr,.csv,.sqlite,.db,text/csv"
+                                onChange={handleImportFile}
+                                className="hidden"
+                            />
+                            <button
+                                type="button"
+                                onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                                className="bg-gray-800 hover:bg-gray-700 text-gray-100 border border-gray-600 hover:border-brand-500 px-4 py-2.5 rounded-lg flex items-center gap-2 transition-colors font-medium text-sm"
+                                title="Import an ArrayCalc .dbpr project file or Parts List .csv"
+                            >
+                                <UploadIcon /> Import ArrayCalc (.dbpr / .csv)
+                            </button>
+                            <button onClick={addSource} className="bg-brand-600 hover:bg-brand-500 text-white px-5 py-2.5 rounded-lg flex items-center gap-2 transition-colors shadow-lg shadow-brand-500/20 font-medium text-sm">
+                                <PlusIcon /> Add Source
+                            </button>
+                        </div>
+                    </header>
+
+                    {importNotice && (
+                        <div className={'mb-6 rounded-lg border px-4 py-3 flex items-start justify-between gap-4 text-sm ' + (importNotice.type === 'error' ? 'bg-red-950/60 border-red-500/40 text-red-200' : 'bg-sky-950/50 border-sky-500/40 text-sky-100')}>
+                            <div>
+                                {importNotice.type === 'error' ? (
+                                    <span><strong>Import failed ({importNotice.filename}):</strong> {importNotice.message}</span>
+                                ) : importNotice.kind === 'dbpr' ? (
+                                    <div className="space-y-1">
+                                        <div>
+                                            <strong>Imported ArrayCalc Project ({importNotice.filename}):</strong> {importNotice.sourceCount} source(s), <strong>{importNotice.rackCount} rack(s)</strong>, and <strong>{importNotice.ampCount} amp(s)</strong> loaded with exact device IDs and channel patch.
+                                        </div>
+                                        <div className="text-xs text-sky-200/80">
+                                            Click any rack in the bottom bar to inspect or edit the imported patch, or export straight to PDF/HTML/CSV.
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-1">
+                                        <div>
+                                            <strong>Imported CSV ({importNotice.filename}):</strong> built {importNotice.sourceCount} source card(s). CSV Devices total: <span className="font-mono text-sky-300">{importNotice.devicesText}</span>
+                                        </div>
+                                        <div className="text-xs text-sky-200/80">
+                                            Parts List CSVs do not include individual Amp IDs or channel assignments, so amps were auto-allocated. For exact ArrayCalc IDs, import the <code>.dbpr</code> file instead.
+                                        </div>
+                                        {importNotice.skipped && importNotice.skipped.length > 0 && (
+                                            <div className="text-xs text-amber-300">Skipped unrecognized cabinet(s): {importNotice.skipped.join(', ')}</div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                            <button type="button" onClick={() => setImportNotice(null)} className="text-gray-400 hover:text-white shrink-0" title="Dismiss"><CloseIcon /></button>
+                        </div>
+                    )}
+
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                        {sources.map((source) => {
+                            const req = getSourceRequirements(source);
+                            const numArrays = (req.supportsStereo && source.isStereo) ? 2 : 1;
+                            const showFlybar = req.isLineArray || (req.isSub && source.isFlown);
+                            const cabClass = req.isSub ? 'sub' : (req.isPointSource ? 'point-source' : (req.isSL ? 'sl-series' : 'line-array'));
+                            return (
+                                <div key={source.id} className="bg-gray-800 rounded-xl border border-gray-700 shadow-xl overflow-hidden flex flex-col md:flex-row">
+                                    <div className="p-6 flex-1 flex flex-col border-b md:border-b-0 md:border-r border-gray-700">
+                                        <div className="flex justify-between items-center mb-6">
+                                            <input type="text" value={source.name} onChange={(e) => updateSource(source.id, 'name', e.target.value)} className="bg-transparent text-xl font-bold text-white border-b border-transparent hover:border-gray-600 focus:border-brand-500 focus:outline-none px-1 py-1 w-2/3 transition-colors" placeholder="Source Name" />
+                                            <button onClick={() => removeSource(source.id)} className="text-gray-500 hover:text-red-400 p-2 rounded-lg hover:bg-red-400/10 transition-colors" title="Remove Source"><TrashIcon /></button>
+                                        </div>
+
+                                        <div className="space-y-4 flex-1">
+                                            <div className="grid grid-cols-2 gap-4">
+                                                <div>
+                                                    <label className="block text-sm font-medium text-gray-400 mb-2">Cabinet Type</label>
+                                                    <select value={source.cabinet} onChange={(e) => updateSource(source.id, 'cabinet', e.target.value)} className="w-full bg-gray-900 border border-gray-600 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-brand-500 outline-none">
+                                                        <optgroup label="SL Series">{CABINETS.SL_SERIES.map(cab => <option key={cab} value={cab}>{cab}</option>)}</optgroup>
+                                                        <optgroup label="Standard Tops">{CABINETS.STANDARD.map(cab => <option key={cab} value={cab}>{cab}</option>)}</optgroup>
+                                                        <optgroup label="Subwoofers">{CABINETS.SUBS.map(cab => <option key={cab} value={cab}>{cab}</option>)}</optgroup>
+                                                        <optgroup label="Point Source / Wedges">{CABINETS.POINT_SOURCE.map(cab => <option key={cab} value={cab}>{cab}</option>)}</optgroup>
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="block text-sm font-medium text-gray-400 mb-2">Boxes {numArrays > 1 ? '(Per Side)' : ''}</label>
+                                                    <input type="number" min="0" value={source.quantity} onChange={(e) => updateSource(source.id, 'quantity', Math.max(0, parseInt(e.target.value, 10) || 0))} className="w-full bg-gray-900 border border-gray-600 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-brand-500 outline-none" />
+                                                </div>
+                                            </div>
+
+                                            {req.isLineArray && (
+                                                <div className="flex flex-col gap-2 mt-2">
+                                                    <label className="flex items-center gap-3 cursor-pointer bg-gray-900/50 p-3 rounded-lg border border-gray-700 hover:border-gray-600">
+                                                        <div className="relative flex items-center">
+                                                            <input type="checkbox" checked={source.isStereo} onChange={(e) => updateSource(source.id, 'isStereo', e.target.checked)} className="sr-only peer" />
+                                                            <div className="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-500"></div>
+                                                        </div>
+                                                        <span className="text-sm font-medium text-gray-300 select-none">Stereo Pair (x2 arrays)</span>
+                                                    </label>
+                                                    <label className="flex items-center gap-3 cursor-pointer bg-gray-900/50 p-3 rounded-lg border border-gray-700 hover:border-gray-600">
+                                                        <div className="relative flex items-center">
+                                                            <input type="checkbox" checked={source.isAP} onChange={(e) => updateSource(source.id, 'isAP', e.target.checked)} className="sr-only peer" />
+                                                            <div className="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-500"></div>
+                                                        </div>
+                                                        <span className="text-sm font-medium text-gray-300 select-none">Enable ArrayProcessing (AP)</span>
+                                                    </label>
+                                                </div>
+                                            )}
+
+                                            {req.isSub && (
+                                                <div className="flex flex-col gap-2 mt-2">
+                                                    <label className="flex items-center gap-3 cursor-pointer bg-gray-900/50 p-3 rounded-lg border border-gray-700 hover:border-gray-600">
+                                                        <div className="relative flex items-center">
+                                                            <input type="checkbox" checked={source.isFlown} onChange={(e) => updateSource(source.id, 'isFlown', e.target.checked)} className="sr-only peer" />
+                                                            <div className="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-500"></div>
+                                                        </div>
+                                                        <span className="text-sm font-medium text-gray-300 select-none">Flown</span>
+                                                    </label>
+                                                    {source.isFlown && (
+                                                        <label className="flex items-center gap-3 cursor-pointer bg-gray-900/50 p-3 rounded-lg border border-gray-700 hover:border-gray-600">
+                                                            <div className="relative flex items-center">
+                                                                <input type="checkbox" checked={source.isStereo} onChange={(e) => updateSource(source.id, 'isStereo', e.target.checked)} className="sr-only peer" />
+                                                                <div className="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-500"></div>
+                                                            </div>
+                                                            <span className="text-sm font-medium text-gray-300 select-none">Stereo Pair (x2 arrays)</span>
+                                                        </label>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {req.isPointSource && (
+                                                <label className="flex items-center gap-3 cursor-pointer mt-2 bg-gray-900/50 p-3 rounded-lg border border-gray-700 hover:border-gray-600">
+                                                    <div className="relative flex items-center">
+                                                        <input type="checkbox" checked={source.isLinked} onChange={(e) => updateSource(source.id, 'isLinked', e.target.checked)} className="sr-only peer" />
+                                                        <div className="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-500"></div>
+                                                    </div>
+                                                    <span className="text-sm font-medium text-gray-300 select-none">Chain Boxes (Linked)</span>
+                                                </label>
+                                            )}
+                                        </div>
+
+                                        <div className="mt-6 pt-5 border-t border-gray-700">
+                                            <div className="text-sm text-gray-400 mb-1">Channels Required</div>
+                                            <div className="text-3xl font-bold text-white flex items-baseline gap-2 mb-1">
+                                                {req.totalChannels} <span className="text-sm font-normal text-gray-500">Channels</span>
+                                                <span className="text-xs font-normal text-gray-500">({req.ampsRequired} dedicated)</span>
+                                            </div>
+                                            <div className="text-sm text-brand-400 font-medium bg-brand-900/30 inline-block px-2 py-1 rounded">Math: {req.calcText}</div>
+                                        </div>
+                                    </div>
+
+                                    <div className="w-full md:w-64 bg-gray-900 p-6 flex flex-col items-center justify-start min-h-[300px] overflow-auto visualizer-scroll">
+                                        <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-6 w-full text-center">Array Preview</div>
+                                        <div className="w-full flex-1 flex justify-center gap-6 pb-4 max-h-[350px]">
+                                            {source.quantity > 0 ? Array.from({ length: numArrays }).map((_, arrIdx) => (
+                                                <div key={arrIdx} className="flex flex-col items-center flex-shrink-0">
+                                                    {showFlybar && <div className="flybar"></div>}
+                                                    {Array.from({ length: Math.min(source.quantity, 40) }).map((_, idx) => (
+                                                        <div key={idx} className={'cabinet ' + cabClass}><div className="cabinet-grille"></div></div>
+                                                    ))}
+                                                    {source.quantity > 40 && <div className="text-xs text-gray-500 mt-3 italic">+ {source.quantity - 40} more</div>}
+                                                </div>
+                                            )) : <div className="text-sm text-gray-600 italic mt-10">No cabinets</div>}
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                        {sources.length === 0 && (
+                            <div className="col-span-full py-24 flex flex-col items-center justify-center border-2 border-dashed border-gray-700 rounded-xl text-gray-500">
+                                <p className="text-lg">No sources added.</p>
+                                <p className="text-sm mt-1">Click "Add Source" or "Import ArrayCalc (.dbpr / .csv)" to begin.</p>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="fixed bottom-0 left-0 right-0 bg-gray-800 border-t border-gray-700 shadow-[0_-20px_40px_rgba(0,0,0,0.4)] z-40">
+                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+                            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+                                <div className="shrink-0">
+                                    <div className="text-xs text-gray-400 font-medium uppercase tracking-wider">Total Amps</div>
+                                    <div className="text-3xl font-bold text-white leading-tight">{displayedTotalAmps}</div>
+                                    <div className="text-xs text-gray-500">{isCustomPatch ? (allocatedRacks.length + ' rack(s) loaded') : (totalChannelsAll + ' channels pooled')}</div>
+                                </div>
+
+                                <div className="bg-gray-900 rounded-lg border border-gray-700 p-3.5 flex-1 w-full lg:w-auto">
+                                    <div className="text-xs text-gray-400 font-semibold uppercase tracking-wider mb-2 flex flex-wrap justify-between items-center gap-2">
+                                        <span className="flex items-center gap-2">
+                                            {isCustomPatch ? 'Rack Allocation (Imported / Custom)' : 'Recommended Global Rack Allocation'}
+                                            {isCustomPatch && (
+                                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 normal-case">Custom</span>
+                                            )}
+                                        </span>
+                                        {canExport && <span className="text-brand-400 normal-case font-medium">Click a rack to inspect / edit patch</span>}
+                                    </div>
+                                    {!isCustomPatch && impossible ? (
+                                        <div className="text-red-400 text-sm font-medium">Error: Required amps ({totalAmps}) exceeds complete inventory capacity!</div>
+                                    ) : allocatedRacks.length === 0 ? (
+                                        <div className="text-gray-500 text-sm">Add cabinets or import an ArrayCalc file to see racks.</div>
+                                    ) : (
+                                        <div className="flex flex-wrap gap-2">
+                                            {allocatedRacks.map((rack) => {
+                                                const usedCount = rack.amps.filter(a => a.some(Boolean)).length;
+                                                return (
+                                                    <button key={rack.id} type="button" onClick={() => setSelectedRackId(rack.id)} className="bg-gray-800 hover:bg-gray-700 border border-gray-600 hover:border-brand-500 px-3 py-1.5 rounded-md flex items-center gap-2 transition-all cursor-pointer group">
+                                                        <span className="text-sm text-gray-200 group-hover:text-white font-medium">{rack.shortName}</span>
+                                                        <span className="text-[11px] font-mono text-gray-400">{rack.idRange}</span>
+                                                        <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-gray-900 text-brand-400 border border-gray-700">{usedCount}/{rack.capacity}</span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+
+                                {canExport && (
+                                    <div className="flex flex-wrap lg:flex-col gap-2 shrink-0 w-full lg:w-auto">
+                                        <button type="button" onClick={handlePrintPatch} className="bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-colors flex-1 lg:flex-none">
+                                            <PrinterIcon /> Print / PDF
+                                        </button>
+                                        <div className="flex gap-2 flex-1 lg:flex-none">
+                                            <button type="button" onClick={handleDownloadHTML} className="bg-gray-700 hover:bg-gray-600 text-gray-100 text-xs font-medium px-3 py-1.5 rounded-lg flex items-center justify-center gap-1.5 border border-gray-600 flex-1">
+                                                <DownloadIcon /> HTML
+                                            </button>
+                                            <button type="button" onClick={handleDownloadCSV} className="bg-gray-700 hover:bg-gray-600 text-gray-100 text-xs font-medium px-3 py-1.5 rounded-lg flex items-center justify-center gap-1.5 border border-gray-600 flex-1">
+                                                <DownloadIcon /> CSV
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+
+                    {selectedRack && (
+                        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setSelectedRackId(null)}>
+                            <div className="bg-gray-800 border border-gray-700 rounded-xl shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+                                <div className="px-6 py-4 bg-gray-900 border-b border-gray-700 flex flex-wrap items-center justify-between gap-4">
+                                    <div>
+                                        <div className="flex flex-wrap items-center gap-2.5">
+                                            <h2 className="text-xl font-bold text-white">{selectedRack.name}</h2>
+                                            <span className="text-xs font-mono font-semibold px-2 py-0.5 rounded bg-gray-800 text-sky-300 border border-gray-600">
+                                                {selectedRack.idRange}
+                                            </span>
+                                            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-brand-900/50 text-brand-400 border border-brand-500/30">
+                                                {selectedRack.amps.filter(a => a.some(Boolean)).length} / {selectedRack.capacity} amps used
+                                            </span>
+                                            {isCustomPatch && (
+                                                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                                    Imported / Custom
+                                                </span>
+                                            )}
+                                        </div>
+                                        <p className="text-xs text-gray-400 mt-1">Click any channel to move or swap it, or use the Gemini Helper to re-patch automatically.</p>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <button type="button" onClick={() => setShowGeminiPanel(!showGeminiPanel)} className={'text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 transition-colors border ' + (showGeminiPanel ? 'bg-indigo-600 text-white border-indigo-500' : 'bg-gray-800 hover:bg-gray-700 text-indigo-300 border-indigo-500/40')}>
+                                            <SparkleIcon /> Gemini Helper
+                                        </button>
+                                        {isCustomPatch && (
+                                            <button type="button" onClick={clearCustom} className="bg-gray-800 hover:bg-gray-700 text-amber-300 border border-amber-500/40 text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 transition-colors" title="Revert to automatic rack allocation">
+                                                <ResetIcon /> Reset to Auto
+                                            </button>
+                                        )}
+                                        <button type="button" onClick={handlePrintPatch} className="bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition-colors shadow-sm" title="Export all racks and amps in inspected view to PDF">
+                                            <PrinterIcon /> Export to PDF
+                                        </button>
+                                        <button onClick={() => setSelectedRackId(null)} className="text-gray-400 hover:text-white p-2 rounded-lg hover:bg-gray-800" title="Close"><CloseIcon /></button>
+                                    </div>
+                                </div>
+
+                                {showGeminiPanel && (
+                                    <div className="px-6 py-4 bg-indigo-950/30 border-b border-indigo-500/30 space-y-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2 text-sm font-semibold text-indigo-200">
+                                                <SparkleIcon /> Gemini Re-Patch Helper
+                                            </div>
+                                            <button type="button" onClick={() => setShowApiSettings(!showApiSettings)} className="text-xs text-indigo-300 hover:text-white underline">
+                                                {showApiSettings ? 'Hide API Settings' : (geminiKey ? 'API Key Saved · Edit' : 'Set API Key')}
+                                            </button>
+                                        </div>
+
+                                        {showApiSettings && (
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-gray-900/80 p-3 rounded-lg border border-gray-700">
+                                                <div className="sm:col-span-2">
+                                                    <label className="block text-[11px] font-medium text-gray-400 mb-1">Gemini API Key (saved only in this browser)</label>
+                                                    <input type="password" value={geminiKey} onChange={(e) => saveGeminiKey(e.target.value)} placeholder="AIza..." className="w-full bg-gray-950 border border-gray-700 rounded-md px-3 py-1.5 text-xs text-white focus:border-indigo-500 outline-none" />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-[11px] font-medium text-gray-400 mb-1">Model</label>
+                                                    <input type="text" value={geminiModel} onChange={(e) => saveGeminiModel(e.target.value)} className="w-full bg-gray-950 border border-gray-700 rounded-md px-3 py-1.5 text-xs text-white font-mono focus:border-indigo-500 outline-none" />
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        <div className="flex flex-col sm:flex-row gap-2">
+                                            <textarea
+                                                rows="2"
+                                                value={geminiPrompt}
+                                                onChange={(e) => setGeminiPrompt(e.target.value)}
+                                                placeholder="Example: Put Main L on 40.01–40.04, Main R on 40.07–40.10, Subs on 90.01–90.02, and Front Fills on 20.04"
+                                                className="flex-1 bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:border-indigo-500 outline-none resize-none"
+                                            />
+                                            <button type="button" onClick={handleGeminiAllocate} disabled={geminiBusy} className="bg-indigo-600 hover:bg-indigo-500 disabled:bg-gray-700 text-white text-xs font-semibold px-4 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-colors shrink-0 sm:w-36">
+                                                <SparkleIcon /> {geminiBusy ? 'Allocating...' : 'Apply Patch'}
+                                            </button>
+                                        </div>
+
+                                        {geminiStatus && (
+                                            <div className={'text-xs px-3 py-2 rounded-md border ' + (geminiStatus.type === 'error' ? 'bg-red-950/60 text-red-300 border-red-500/40' : geminiStatus.type === 'warn' ? 'bg-amber-950/60 text-amber-200 border-amber-500/40' : 'bg-emerald-950/60 text-emerald-200 border-emerald-500/40')}>
+                                                {geminiStatus.text}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {selectedBlock && (
+                                    <div className="px-6 py-2.5 bg-sky-950/80 border-b border-sky-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <span className="text-sky-100">
+                                            <strong>Moving:</strong> {selectedBlock.data.sourceName} · {selectedBlock.data.cabinet} ({selectedBlock.data.label}) — click an open slot or matching {selectedBlock.span}-ch block to move/swap.
+                                        </span>
+                                        <button type="button" onClick={() => setSelectedBlock(null)} className="text-sky-300 hover:text-white font-semibold underline">Cancel</button>
+                                    </div>
+                                )}
+
+                                {allocatedRacks.length > 1 && (
+                                    <div className="px-6 py-2.5 bg-gray-900/60 border-b border-gray-700 flex gap-2 overflow-x-auto visualizer-scroll">
+                                        {allocatedRacks.map(rack => (
+                                            <button key={rack.id} onClick={() => setSelectedRackId(rack.id)} className={'px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap border flex items-center gap-1.5 ' + (rack.id === selectedRack.id ? 'bg-brand-600 text-white border-brand-500' : 'bg-gray-800 text-gray-300 border-gray-700 hover:border-gray-500')}>
+                                                <span>{rack.shortName}</span>
+                                                <span className="font-mono text-[10px] opacity-80">{rack.idRange}</span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+
+                                <div className="p-6 overflow-y-auto visualizer-scroll space-y-4">
+                                    {selectedRack.amps.map((ampChannels, ampIdx) => {
+                                        const ampId = selectedRack.ampIds[ampIdx] || '';
+                                        const summary = getAmpSummary(ampChannels);
+                                        const blocks = buildAmpBlocks(ampChannels);
+                                        return (
+                                            <div key={ampIdx} className={'rounded-lg border p-4 ' + (summary.usedCount > 0 ? 'bg-gray-900 border-gray-600' : 'bg-gray-900/40 border-dashed border-gray-700')}>
+                                                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <span className="font-mono text-xs font-bold px-2 py-1 rounded bg-brand-600 text-white">
+                                                            {ampId}
+                                                        </span>
+                                                        <span className="text-xs font-bold tracking-wider uppercase px-2 py-1 rounded bg-gray-800 text-gray-300 border border-gray-600">
+                                                            Amp {ampIdx + 1} · {selectedRack.ampModel}
+                                                        </span>
+                                                        {summary.usedCount > 0 ? (
+                                                            summary.sources.map((s, sIdx) => (
+                                                                <span key={sIdx} className="inline-flex items-center gap-1.5 bg-gray-800 border border-gray-700 px-2 py-0.5 rounded text-sm">
+                                                                    <span className="font-semibold text-white">{s.sourceName}</span>
+                                                                    <span className="text-xs font-medium text-brand-400">{s.cabinet}</span>
+                                                                </span>
+                                                            ))
+                                                        ) : (
+                                                            <span className="text-sm italic text-gray-500">Spare / Unassigned</span>
+                                                        )}
+                                                        {summary.isShared && (
+                                                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                                                Shared ({summary.sources.length} sources)
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {summary.usedCount > 0 && (
+                                                        <span className="text-xs text-gray-500">{summary.usedCount}/4 channels used</span>
+                                                    )}
+                                                </div>
+
+                                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                                    {blocks.map((blk) => {
+                                                        const style = CHANNEL_STYLES[blk.key];
+                                                        const spanClass = blk.span === 2 ? 'col-span-2' : '';
+                                                        const isSelected = selectedBlock && selectedBlock.rackId === selectedRack.id && selectedBlock.ampIdx === ampIdx && selectedBlock.startSlot === blk.startSlot;
+                                                        const isDropTarget = selectedBlock && !isSelected && (!blk.data || blk.span === selectedBlock.span);
+                                                        const interactiveClass = blk.data || isDropTarget ? 'cursor-pointer transition-all hover:brightness-110' : '';
+                                                        const ringClass = isSelected ? 'ring-2 ring-white ring-offset-2 ring-offset-gray-900' : (isDropTarget ? 'ring-1 ring-dashed ring-sky-400/70' : '');
+
+                                                        return (
+                                                            <button
+                                                                type="button"
+                                                                key={blk.key}
+                                                                onClick={() => handleBlockClick(selectedRack.id, ampIdx, blk)}
+                                                                className={'text-left rounded-md p-2.5 border ' + spanClass + ' ' + interactiveClass + ' ' + ringClass + ' ' + (blk.data ? style.card : 'bg-gray-900/50 border-gray-800')}
+                                                            >
+                                                                <div className={'text-[11px] font-bold uppercase tracking-wider mb-1 flex items-center gap-1.5 ' + (blk.data ? style.header : 'text-gray-500')}>
+                                                                    {blk.data && <span className={'inline-block w-2 h-2 rounded-full ' + style.dot}></span>}
+                                                                    <span>{blk.header}</span>
+                                                                    {blk.isPair && (
+                                                                        <span className="ml-auto text-[10px] font-semibold px-1.5 py-0.5 rounded bg-black/30 text-white/80 normal-case">2-ch active</span>
+                                                                    )}
+                                                                </div>
+                                                                {blk.data ? (
+                                                                    <>
+                                                                        <div className={'text-[11px] font-semibold truncate ' + style.src} title={blk.data.sourceName + ' · ' + blk.data.cabinet}>
+                                                                            {blk.data.sourceName} · {blk.data.cabinet}
+                                                                        </div>
+                                                                        <div className="text-sm font-semibold text-white mt-0.5">{blk.data.label}</div>
+                                                                    </>
+                                                                ) : (
+                                                                    <div className="text-sm font-medium text-gray-600 italic">
+                                                                        {isDropTarget ? 'Click to place here' : 'Unused'}
+                                                                    </div>
+                                                                )}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
