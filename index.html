@@ -122,6 +122,7 @@
             { id: 'bac', label: 'BAC (1–9 Fanout)' }
         ];
 
+        // Owned inventory only — D80 is intentionally excluded so it is never recommended
         const INVENTORY = {
             d40_6: {
                 capacity: 6,
@@ -276,6 +277,45 @@
 
         function isActiveCabinet(cab) {
             return CABINETS.SL_SERIES.includes(cab) || cab === 'SL-SUB';
+        }
+
+        // Build rented D80 rack objects from imported D80 amp entries + user rack config
+        function buildRentedD80Racks(d80Entries, ampsPerRack, numRacks) {
+            if (!d80Entries || d80Entries.length === 0) return [];
+            const perRack = Math.max(1, parseInt(ampsPerRack, 10) || 1);
+            const minRacks = Math.ceil(d80Entries.length / perRack);
+            const count = Math.max(minRacks, parseInt(numRacks, 10) || minRacks);
+            const racks = [];
+
+            for (let r = 0; r < count; r++) {
+                const slice = d80Entries.slice(r * perRack, (r + 1) * perRack);
+                const ampIds = [];
+                const ampSlots = [];
+                for (let s = 0; s < perRack; s++) {
+                    if (slice[s]) {
+                        ampIds.push(slice[s].ampId);
+                        ampSlots.push(slice[s].channels.slice());
+                    } else {
+                        ampIds.push('Spare');
+                        ampSlots.push([null, null, null, null]);
+                    }
+                }
+                const realIds = slice.map(function(d) { return d.ampId; });
+                racks.push({
+                    id: 'd80-rented-' + (r + 1),
+                    type: 'd80_rented',
+                    name: perRack === 1 ? ('Single D80 (Rented) #' + (r + 1)) : (perRack + '-High D80 Rack (Rented) #' + (r + 1)),
+                    shortName: (count > 1 ? ('D80 Rack #' + (r + 1)) : 'D80 Rack') + ' (Rented)',
+                    idRange: realIds.length > 0 ? formatIdRange(realIds) : 'Spare',
+                    ampModel: 'D80',
+                    tier: 'd90',
+                    capacity: perRack,
+                    ampIds: ampIds,
+                    amps: ampSlots,
+                    isRented: true
+                });
+            }
+            return racks;
         }
 
         // Compute cable assignments and cable totals for a single rack, respecting per-channel overrides
@@ -672,8 +712,19 @@
                     }
                 });
 
+                const d80Entries = [];
                 const unlistedByModel = {};
                 devList.forEach(function(dev) {
+                    const modelUpper = String(dev.model || '').toUpperCase();
+                    if (modelUpper.indexOf('D80') !== -1) {
+                        d80Entries.push({
+                            ampId: dev.ampId,
+                            sortNum: dev.sortNum,
+                            model: dev.model,
+                            channels: buildDeviceChannels(dev)
+                        });
+                        return;
+                    }
                     const mapping = idToRackSlot[dev.ampId];
                     if (mapping && physicalRackMap[mapping.rackId]) {
                         const targetRack = physicalRackMap[mapping.rackId];
@@ -685,6 +736,8 @@
                         unlistedByModel[m].push(dev);
                     }
                 });
+
+                d80Entries.sort(function(a, b) { return a.sortNum - b.sortNum; });
 
                 const builtRacks = physicalRacks
                     .filter(function(r) { return r._matched; })
@@ -720,7 +773,7 @@
                     });
                 });
 
-                if (builtSources.length === 0 && builtRacks.length === 0) {
+                if (builtSources.length === 0 && builtRacks.length === 0 && d80Entries.length === 0) {
                     throw new Error('Opened SQLite file, but no d&b sources or amplifiers were found.');
                 }
 
@@ -728,6 +781,7 @@
                     projectName: projectName,
                     sources: builtSources,
                     racks: builtRacks,
+                    d80Entries: d80Entries,
                     ampCount: ampDevices.length,
                     rackCount: builtRacks.length
                 };
@@ -880,7 +934,8 @@
                     tier: rack.tier,
                     capacity: rack.capacity,
                     ampIds: rack.ampIds.slice(),
-                    amps: rack.amps.map(function(slots) { return slots.slice(); })
+                    amps: rack.amps.map(function(slots) { return slots.slice(); }),
+                    isRented: Boolean(rack.isRented)
                 };
             });
         }
@@ -979,6 +1034,7 @@
                 const cSummaryText = formatCableSummaryText(cInfo.summary);
                 const loc = String(locationsMap[rack.id] || '').trim();
                 const locBadge = loc ? ('<span class="rack-loc">&#128205; ' + escapeHtml(loc) + '</span>') : '';
+                const rentedBadge = rack.isRented ? '<span class="rack-rented">Rented</span>' : '';
 
                 const ampCards = rack.amps.map(function(ampChannels, idx) {
                     const ampId = rack.ampIds[idx] || '';
@@ -1018,7 +1074,7 @@
                     ? '<div class="cable-banner"><strong>Cabling:</strong> ' + escapeHtml(cSummaryText) + '</div>'
                     : '';
 
-                return '<section class="rack-section"><div class="rack-header"><div class="rack-header-left"><h2>' + escapeHtml(rack.name) + ' <span class="rack-range">' + escapeHtml(rack.idRange) + '</span></h2>' + locBadge + '</div><span class="rack-load">' + used + ' / ' + rack.capacity + ' amps used</span></div>' + cableBanner + '<div class="amp-list">' + ampCards + '</div></section>';
+                return '<section class="rack-section"><div class="rack-header"><div class="rack-header-left"><h2>' + escapeHtml(rack.name) + ' <span class="rack-range">' + escapeHtml(rack.idRange) + '</span></h2>' + rentedBadge + locBadge + '</div><span class="rack-load">' + used + ' / ' + rack.capacity + ' amps used</span></div>' + cableBanner + '<div class="amp-list">' + ampCards + '</div></section>';
             }).join('');
 
             const sourcesBlock = sourceSummaryRows
@@ -1031,44 +1087,46 @@
 
             return [
                 '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>' + escapeHtml(docTitle) + '</title><style>',
-                '*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;color:#111827;background:#f3f4f6;margin:0;padding:24px;line-height:1.35}',
-                '.sheet{max-width:1080px;margin:0 auto;background:#fff;padding:26px 30px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,.08)}',
-                '.header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border-bottom:2px solid #111827;padding-bottom:14px;margin-bottom:16px}',
-                '.header h1{margin:0 0 2px;font-size:24px;letter-spacing:-0.01em}.sub-heading{font-size:13px;font-weight:700;color:#0284c7;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:4px}.header p{margin:2px 0 0;font-size:13px;color:#4b5563}',
-                '.print-btn{background:#0284c7;color:#fff;border:none;padding:8px 14px;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer}',
-                '.meta-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:18px}',
-                '.badge{background:#e0f2fe;color:#0c4a6e;border:1px solid #bae6fd;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600}',
-                '.summary-box{margin-bottom:20px}.summary-box h3{margin:0 0 8px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#4b5563}',
-                'table{width:100%;border-collapse:collapse;font-size:12px;border:1px solid #e5e7eb}th{background:#f9fafb;text-align:left;padding:7px 10px;border-bottom:1px solid #d1d5db;font-size:10.5px;text-transform:uppercase;color:#374151}td{padding:7px 10px;border-bottom:1px solid #e5e7eb}',
-                '.rack-section{border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;margin-bottom:20px;page-break-inside:avoid;break-inside:avoid}',
-                '.rack-header{background:#111827;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}',
-                '.rack-header-left{display:flex;align-items:center;flex-wrap:wrap;gap:10px}',
-                '.rack-header h2{margin:0;font-size:15px}.rack-range{font-size:12px;font-weight:600;color:#7dd3fc;margin-left:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}',
-                '.rack-loc{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;background:#f59e0b;color:#111827;padding:2px 9px;border-radius:999px}',
-                '.rack-load{font-size:12px;background:rgba(56,189,248,.2);color:#7dd3fc;border:1px solid rgba(56,189,248,.35);padding:2px 8px;border-radius:4px;font-weight:600}',
-                '.cable-banner{background:#f1f5f9;border-bottom:1px solid #e2e8f0;padding:6px 14px;font-size:12px;color:#334155}',
-                '.amp-list{padding:12px;display:flex;flex-direction:column;gap:10px;background:#f8fafc}',
-                '.amp-card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;page-break-inside:avoid;break-inside:avoid}',
+                '@page{margin:0.3in}',
+                '*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;color:#111827;background:#f3f4f6;margin:0;padding:18px;line-height:1.25}',
+                '.sheet{max-width:1080px;margin:0 auto;background:#fff;padding:18px 22px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,.08)}',
+                '.header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid #111827;padding-bottom:8px;margin-bottom:10px}',
+                '.header h1{margin:0 0 2px;font-size:19px;letter-spacing:-0.01em}.sub-heading{font-size:11px;font-weight:700;color:#0284c7;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:2px}.header p{margin:1px 0 0;font-size:11.5px;color:#4b5563}',
+                '.print-btn{background:#0284c7;color:#fff;border:none;padding:7px 12px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer}',
+                '.meta-bar{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:12px}',
+                '.badge{background:#e0f2fe;color:#0c4a6e;border:1px solid #bae6fd;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:600}',
+                '.summary-box{margin-bottom:12px}.summary-box h3{margin:0 0 5px;font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#4b5563}',
+                'table{width:100%;border-collapse:collapse;font-size:11px;border:1px solid #e5e7eb}th{background:#f9fafb;text-align:left;padding:5px 8px;border-bottom:1px solid #d1d5db;font-size:9.5px;text-transform:uppercase;color:#374151}td{padding:4px 8px;border-bottom:1px solid #e5e7eb}',
+                '.rack-section{border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;margin-bottom:12px;page-break-inside:avoid;break-inside:avoid;page-break-after:auto}',
+                '.rack-header{background:#111827;color:#fff;padding:7px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px}',
+                '.rack-header-left{display:flex;align-items:center;flex-wrap:wrap;gap:8px}',
+                '.rack-header h2{margin:0;font-size:13.5px}.rack-range{font-size:11px;font-weight:600;color:#7dd3fc;margin-left:5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}',
+                '.rack-rented{display:inline-flex;align-items:center;font-size:9.5px;font-weight:700;text-transform:uppercase;background:#a855f7;color:#fff;padding:1px 6px;border-radius:4px}',
+                '.rack-loc{display:inline-flex;align-items:center;gap:3px;font-size:10.5px;font-weight:700;background:#f59e0b;color:#111827;padding:1px 7px;border-radius:999px}',
+                '.rack-load{font-size:10.5px;background:rgba(56,189,248,.2);color:#7dd3fc;border:1px solid rgba(56,189,248,.35);padding:1px 7px;border-radius:4px;font-weight:600}',
+                '.cable-banner{background:#f1f5f9;border-bottom:1px solid #e2e8f0;padding:4px 12px;font-size:10.5px;color:#334155}',
+                '.amp-list{padding:7px 8px;display:flex;flex-direction:column;gap:5px;background:#f8fafc}',
+                '.amp-card{background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;page-break-inside:avoid;break-inside:avoid}',
                 '.amp-spare{background:#f9fafb;border-style:dashed;border-color:#cbd5e1;opacity:0.6}',
-                '.amp-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}',
-                '.amp-top-left{display:flex;align-items:center;flex-wrap:wrap;gap:6px}',
-                '.amp-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:800;background:#0284c7;color:#fff;padding:3px 8px;border-radius:4px}',
-                '.amp-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;background:#1f2937;color:#f3f4f6;padding:3px 7px;border-radius:4px}',
-                '.src-chip{display:inline-flex;align-items:center;gap:4px;background:#f1f5f9;border:1px solid #e2e8f0;padding:2px 7px;border-radius:4px;font-size:12px}',
-                '.cab-pill{color:#0284c7;font-weight:700;font-size:11px}',
-                '.shared-pill{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px}',
-                '.ch-count{font-size:11px;color:#64748b;font-weight:600}',
-                '.ch-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}',
+                '.amp-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px}',
+                '.amp-top-left{display:flex;align-items:center;flex-wrap:wrap;gap:5px}',
+                '.amp-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:800;background:#0284c7;color:#fff;padding:2px 6px;border-radius:3px}',
+                '.amp-label{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;background:#1f2937;color:#f3f4f6;padding:2px 6px;border-radius:3px}',
+                '.src-chip{display:inline-flex;align-items:center;gap:3px;background:#f1f5f9;border:1px solid #e2e8f0;padding:1px 6px;border-radius:3px;font-size:10.5px}',
+                '.cab-pill{color:#0284c7;font-weight:700;font-size:9.5px}',
+                '.shared-pill{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:9.5px;font-weight:700;padding:1px 6px;border-radius:999px}',
+                '.ch-count{font-size:9.5px;color:#64748b;font-weight:600}',
+                '.ch-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}',
                 '.ch-span-2{grid-column:span 2 / span 2}',
-                '.ch-card{border-radius:6px;padding:8px 10px;border:1.5px solid #e2e8f0}',
-                '.ch-hdr{display:flex;align-items:center;gap:5px;font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px}',
-                '.ch-dot{width:8px;height:8px;border-radius:999px;display:inline-block}',
-                '.pair-badge{font-size:9px;background:rgba(0,0,0,.08);padding:1px 4px;border-radius:3px;font-weight:700}',
-                '.ch-src{font-size:10.5px;font-weight:700;margin-bottom:1px}',
-                '.ch-box{font-size:13px;font-weight:700;color:#0f172a}',
-                '.cable-pill{display:inline-block;margin-top:6px;padding:2px 7px;border-radius:4px;font-size:10.5px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#e2e8f0;color:#0f172a;border:1px solid #cbd5e1}',
+                '.ch-card{border-radius:5px;padding:5px 7px;border:1.5px solid #e2e8f0}',
+                '.ch-hdr{display:flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px}',
+                '.ch-dot{width:6px;height:6px;border-radius:999px;display:inline-block}',
+                '.pair-badge{font-size:8.5px;background:rgba(0,0,0,.08);padding:0 3px;border-radius:2px;font-weight:700}',
+                '.ch-src{font-size:9.5px;font-weight:700;margin-bottom:1px;line-height:1.15}',
+                '.ch-box{font-size:11.5px;font-weight:700;color:#0f172a;line-height:1.2}',
+                '.cable-pill{display:inline-block;margin-top:3px;padding:1px 5px;border-radius:3px;font-size:9px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#e2e8f0;color:#0f172a;border:1px solid #cbd5e1}',
                 '.cable-nl8y{background:#cffafe;color:#155e75;border-color:#22d3ee}',
-                '.ch-unused{background:#f1f5f9;border-color:#cbd5e1;border-style:dashed;opacity:0.5}.ch-unused .ch-hdr{color:#64748b}.ch-unused-txt{font-size:12px;font-style:italic;color:#64748b}',
+                '.ch-unused{background:#f1f5f9;border-color:#cbd5e1;border-style:dashed;opacity:0.5}.ch-unused .ch-hdr{color:#64748b}.ch-unused-txt{font-size:10.5px;font-style:italic;color:#64748b}',
                 '.ch-A{background:#f0f9ff;border-color:#38bdf8}.ch-A .ch-hdr,.ch-A .ch-src{color:#0369a1}.ch-A .ch-dot{background:#0284c7}',
                 '.ch-B{background:#ecfdf5;border-color:#34d399}.ch-B .ch-hdr,.ch-B .ch-src{color:#047857}.ch-B .ch-dot{background:#059669}',
                 '.ch-C{background:#fffbeb;border-color:#fbbf24}.ch-C .ch-hdr,.ch-C .ch-src{color:#b45309}.ch-C .ch-dot{background:#d97706}',
@@ -1076,7 +1134,7 @@
                 '.ch-AB{background:linear-gradient(90deg,#f0f9ff 0%,#ecfdf5 100%);border-color:#14b8a6}.ch-AB .ch-hdr,.ch-AB .ch-src{color:#0f766e}.ch-AB .ch-dot{background:linear-gradient(90deg,#0284c7,#059669)}',
                 '.ch-CD{background:linear-gradient(90deg,#fffbeb 0%,#f5f3ff 100%);border-color:#c084fc}.ch-CD .ch-hdr,.ch-CD .ch-src{color:#7e22ce}.ch-CD .ch-dot{background:linear-gradient(90deg,#d97706,#7c3aed)}',
                 '.muted{color:#9ca3af;font-style:italic}',
-                '@media print{body{background:#fff;padding:0}.sheet{box-shadow:none;padding:0;max-width:none}.print-btn{display:none}*{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important}}',
+                '@media print{body{background:#fff;padding:0}.sheet{box-shadow:none;padding:0;max-width:none}.print-btn{display:none}.rack-section{margin-bottom:8px}.amp-list{padding:6px 7px;gap:4px}.amp-card{padding:5px 7px}.ch-card{padding:4px 6px}*{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important}}',
                 '</style></head><body><div class="sheet">',
                 '<div class="header"><div><h1>' + escapeHtml(pageHeading) + '</h1>' + subLine + '<p>Generated ' + escapeHtml(timestamp) + ' &middot; Total Amps: <strong>' + totalAmps + '</strong> &middot; Racks: <strong>' + allocatedRacks.length + '</strong>' + customTag + '</p></div><button class="print-btn" onclick="window.print()">Print / Save as PDF</button></div>',
                 '<div class="meta-bar">' + rackSummaryBadges + '</div>',
@@ -1249,6 +1307,9 @@
             ]);
             const [selectedRackId, setSelectedRackId] = useState(null);
             const [customRacks, setCustomRacks] = useState(null);
+            const [importedD80Amps, setImportedD80Amps] = useState([]);
+            const [d80AmpsPerRack, setD80AmpsPerRack] = useState(3);
+            const [d80NumRacks, setD80NumRacks] = useState(0);
             const [rackCabling, setRackCabling] = useState({});
             const [cableOverrides, setCableOverrides] = useState({});
             const [selectedBlock, setSelectedBlock] = useState(null);
@@ -1327,9 +1388,35 @@
 
             const clearCustom = () => {
                 setCustomRacks(null);
+                setImportedD80Amps([]);
+                setD80NumRacks(0);
                 setCableOverrides({});
                 setSelectedBlock(null);
                 setGeminiStatus(null);
+            };
+
+            // Regroup imported D80 amps when the user changes Amps per Rack or Number of Racks
+            const applyD80Config = (nextAmpsPerRack, nextNumRacks) => {
+                if (importedD80Amps.length === 0) return;
+                const safePer = Math.max(1, parseInt(nextAmpsPerRack, 10) || 1);
+                const minRacks = Math.ceil(importedD80Amps.length / safePer);
+                const safeNum = Math.max(minRacks, parseInt(nextNumRacks, 10) || minRacks);
+
+                setD80AmpsPerRack(safePer);
+                setD80NumRacks(safeNum);
+
+                const newD80Racks = buildRentedD80Racks(importedD80Amps, safePer, safeNum);
+                setCustomRacks(function(prev) {
+                    const ownedPart = (prev || []).filter(function(r) { return r.type !== 'd80_rented'; });
+                    return ownedPart.concat(newD80Racks);
+                });
+                setSelectedRackId(function(prevId) {
+                    if (prevId && prevId.indexOf('d80-rented-') === 0 && newD80Racks.length > 0) {
+                        const stillExists = newD80Racks.some(function(r) { return r.id === prevId; });
+                        return stillExists ? prevId : newD80Racks[0].id;
+                    }
+                    return prevId;
+                });
             };
 
             const handleImportFile = (e) => {
@@ -1346,9 +1433,20 @@
                             if (result.projectName && !showTitle.trim()) {
                                 setShowTitle(result.projectName);
                             }
-                            if (result.racks.length > 0) {
-                                setCustomRacks(result.racks);
-                                setSelectedRackId(result.racks[0].id);
+
+                            const d80List = result.d80Entries || [];
+                            const defaultPerRack = d80List.length > 0 ? Math.min(3, d80List.length) : 3;
+                            const defaultRackCount = d80List.length > 0 ? Math.ceil(d80List.length / defaultPerRack) : 0;
+                            const d80Racks = d80List.length > 0 ? buildRentedD80Racks(d80List, defaultPerRack, defaultRackCount) : [];
+                            const combinedRacks = result.racks.concat(d80Racks);
+
+                            setImportedD80Amps(d80List);
+                            setD80AmpsPerRack(defaultPerRack);
+                            setD80NumRacks(defaultRackCount);
+
+                            if (combinedRacks.length > 0) {
+                                setCustomRacks(combinedRacks);
+                                setSelectedRackId(combinedRacks[0].id);
                             } else {
                                 setCustomRacks(null);
                             }
@@ -1359,8 +1457,9 @@
                                 kind: 'dbpr',
                                 filename: file.name,
                                 sourceCount: result.sources.length,
-                                rackCount: result.rackCount,
-                                ampCount: result.ampCount
+                                rackCount: combinedRacks.length,
+                                ampCount: result.ampCount,
+                                d80Count: d80List.length
                             });
                         } catch (err) {
                             setImportNotice({
@@ -1868,6 +1967,7 @@
             const selectedCablingInfo = selectedRack ? computeRackCabling(selectedRack, selectedCableMode, cableOverrides) : { map: {}, summary: { mode: 'none', overrideCount: 0 } };
             const selectedCableSummaryText = formatCableSummaryText(selectedCablingInfo.summary);
             const hasRackOverrides = selectedCablingInfo.summary.overrideCount > 0;
+            const minD80Racks = importedD80Amps.length > 0 ? Math.ceil(importedD80Amps.length / Math.max(1, d80AmpsPerRack)) : 0;
 
             return (
                 <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
@@ -1924,6 +2024,9 @@
                                     <div className="space-y-1">
                                         <div>
                                             <strong>Imported ArrayCalc Project ({importNotice.filename}):</strong> {importNotice.sourceCount} source(s) merged, mapped into <strong>{importNotice.rackCount} physical rack(s)</strong> ({importNotice.ampCount} total amps) using your 4-digit Amp IDs.
+                                            {importNotice.d80Count > 0 && (
+                                                <span className="text-purple-300"> Includes {importNotice.d80Count} rented D80 amp(s).</span>
+                                            )}
                                         </div>
                                         <div className="text-xs text-sky-200/80">
                                             Click any rack in the bottom bar to inspect, set its location, assign cabling (NL4 / NL8 / NL8-Y / LK / BAC), edit the patch, or export to PDF/HTML/CSV.
@@ -1944,6 +2047,53 @@
                                 )}
                             </div>
                             <button type="button" onClick={() => setImportNotice(null)} className="text-gray-400 hover:text-white shrink-0" title="Dismiss"><CloseIcon /></button>
+                        </div>
+                    )}
+
+                    {/* Rented D80 Rack Configurator (only shown when D80 amps are imported) */}
+                    {importedD80Amps.length > 0 && (
+                        <div className="mb-6 bg-purple-950/40 border border-purple-500/40 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-purple-600 text-white">Rented</span>
+                                    <h3 className="text-sm font-bold text-white">D80 Rack Configuration ({importedD80Amps.length} imported D80 amp{importedD80Amps.length === 1 ? '' : 's'})</h3>
+                                </div>
+                                <p className="text-xs text-purple-200/80 mt-1">
+                                    D80 amps are never recommended from owned inventory. Set how your rented D80s are racked below.
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-4 shrink-0">
+                                <div className="flex items-center gap-2">
+                                    <label htmlFor="d80-per-rack" className="text-xs font-medium text-purple-200">Amps / Rack</label>
+                                    <input
+                                        id="d80-per-rack"
+                                        type="number"
+                                        min="1"
+                                        max="12"
+                                        value={d80AmpsPerRack}
+                                        onChange={(e) => {
+                                            const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                                            applyD80Config(val, Math.ceil(importedD80Amps.length / val));
+                                        }}
+                                        className="w-16 bg-gray-900 border border-purple-500/50 rounded-lg px-2.5 py-1.5 text-sm text-white font-semibold focus:border-purple-400 outline-none"
+                                    />
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <label htmlFor="d80-num-racks" className="text-xs font-medium text-purple-200">Racks</label>
+                                    <input
+                                        id="d80-num-racks"
+                                        type="number"
+                                        min={minD80Racks}
+                                        max={importedD80Amps.length}
+                                        value={d80NumRacks}
+                                        onChange={(e) => applyD80Config(d80AmpsPerRack, e.target.value)}
+                                        className="w-16 bg-gray-900 border border-purple-500/50 rounded-lg px-2.5 py-1.5 text-sm text-white font-semibold focus:border-purple-400 outline-none"
+                                    />
+                                </div>
+                                <span className="text-xs font-mono text-purple-200 bg-gray-900/70 border border-purple-500/30 px-2.5 py-1.5 rounded-lg">
+                                    {d80NumRacks}× {d80AmpsPerRack}-high
+                                </span>
+                            </div>
                         </div>
                     )}
 
@@ -2124,7 +2274,7 @@
                                                 const cMode = rackCabling[rack.id] || 'none';
                                                 const loc = String(rackLocations[rack.id] || '').trim();
                                                 return (
-                                                    <button key={rack.id} type="button" onClick={() => setSelectedRackId(rack.id)} className="bg-gray-800 hover:bg-gray-700 border border-gray-600 hover:border-brand-500 px-3 py-1.5 rounded-md flex items-center gap-2 transition-all cursor-pointer group">
+                                                    <button key={rack.id} type="button" onClick={() => setSelectedRackId(rack.id)} className={'bg-gray-800 hover:bg-gray-700 border px-3 py-1.5 rounded-md flex items-center gap-2 transition-all cursor-pointer group ' + (rack.isRented ? 'border-purple-500/60 hover:border-purple-400' : 'border-gray-600 hover:border-brand-500')}>
                                                         <span className="text-sm text-gray-200 group-hover:text-white font-medium">{rack.shortName}</span>
                                                         <span className="text-[11px] font-mono text-gray-400">{rack.idRange}</span>
                                                         {loc && (
@@ -2167,6 +2317,9 @@
                                     <div>
                                         <div className="flex flex-wrap items-center gap-2.5">
                                             <h2 className="text-xl font-bold text-white">{selectedRack.name}</h2>
+                                            {selectedRack.isRented && (
+                                                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-purple-600 text-white">Rented</span>
+                                            )}
                                             <span className="text-xs font-mono font-semibold px-2 py-0.5 rounded bg-gray-800 text-sky-300 border border-gray-600">
                                                 {selectedRack.idRange}
                                             </span>
